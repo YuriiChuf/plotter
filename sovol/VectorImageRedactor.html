@@ -883,6 +883,7 @@ input[type="range"] {
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 </head>
 <body>
+<a href="index.html" style="position: absolute;top: 10px;left: 20px;font-size: x-large;text-decoration: none;">🏠</a>
     <div class="container">
         <h1>Векторный редактор для плоттера</h1>
         
@@ -1242,7 +1243,34 @@ input[type="range"] {
                 <div class="coordinate-system" id="coordinateSystem">
                     X: 0.00, Y: 0.00
                 </div>
-                
+<div class="properties-panel" id="vectorPropertiesPanel" style="display: none;">
+    <h3>Свойства фигуры</h3>
+    <div class="element-properties" style="display: block;">
+        <label>Позиция X(мм): Y(мм):</label>
+        <div style="display: flex;">
+            <input type="number" id="vecElementX" step="0.1">
+            <input type="number" id="vecElementY" step="0.1">
+        </div>
+
+        <div id="vecSizeContainer">
+            <label>Размер (мм):</label>
+            <div style="display: flex; gap: 4px;">
+                <input type="number" id="vecElementWidth" step="0.1" min="0.1" placeholder="Ширина">
+                <input type="number" id="vecElementHeight" step="0.1" min="0.1" placeholder="Высота">
+            </div>
+            <label style="display: flex; gap: 6px; align-items: center; font-weight: normal; font-size: 12px; margin-top: 4px;">
+                <input type="checkbox" id="vecElementKeepAspect" checked style="width: auto; margin: 0;">
+                Сохранять пропорции
+            </label>
+        </div>
+
+        <label for="vecElementRotation">Поворот (°):</label>
+        <input type="number" id="vecElementRotation" min="-360" max="360" step="1">
+
+        <button id="vecUpdateElementBtn">Применить изменения</button>
+        <button id="vecDeleteElementBtn" style="background: #dc3545;">Удалить</button>
+    </div>
+</div>
                 <!-- НОВАЯ ПАНЕЛЬ СВОЙСТВ В ЛЕВОМ КРАЮ ОКНА -->
 <div class="properties-panel" id="propertiesPanel">
     <h3>Свойства элемента</h3>
@@ -1252,6 +1280,17 @@ input[type="range"] {
         <input type="number" id="elementX" step="0.1">
         <input type="number" id="elementY" step="0.1">
         </div>
+		<div id="elementSizeContainer">
+			<label>Размер элемента (мм):</label>
+			<div style="display: flex; gap: 4px; align-items: center;">
+				<input type="number" id="elementWidth" step="0.1" min="0.1" placeholder="Ширина">
+				<input type="number" id="elementHeight" step="0.1" min="0.1" placeholder="Высота">
+			</div>
+			<label style="display: flex; gap: 6px; align-items: center; font-weight: normal; font-size: 12px; margin-top: 4px;">
+				<input type="checkbox" id="elementKeepAspect" checked style="width: auto; margin: 0;">
+				Сохранять пропорции
+			</label>
+		</div>
         <!-- ДЛЯ QR КОДА -->
         <div id="qrSpecificProps" style="display: none;">
             <label for="elementQRType">Тип данных:</label>
@@ -1447,7 +1486,8 @@ input[type="range"] {
 		let liveEditDebounceTimer = null;
 		let overlayLeft = 430;
 		let overlayTop = 0;
-
+		let svgPaths = { paths: [] };
+		
 class VectorEditor {
 constructor() {
     // Состояние редактора
@@ -1898,7 +1938,62 @@ init() {
     
     // Очистка
     document.getElementById('clearBtn').onclick = () => this.clearVectors();
-    
+	// Кнопка «Применить»
+document.getElementById('vecUpdateElementBtn')?.addEventListener('click', () => {
+    if (!window.vectorEditor) return;
+
+    const x = parseFloat(document.getElementById('vecElementX')?.value);
+    const y = parseFloat(document.getElementById('vecElementY')?.value);
+    const w = parseFloat(document.getElementById('vecElementWidth')?.value);
+    const h = parseFloat(document.getElementById('vecElementHeight')?.value);
+    const rot = parseFloat(document.getElementById('vecElementRotation')?.value);
+    const keepAspect = document.getElementById('vecElementKeepAspect')?.checked ?? true;
+
+    window.vectorEditor.setSelectedElementProperties({
+        x: isNaN(x) ? undefined : x,
+        y: isNaN(y) ? undefined : y,
+        width: isNaN(w) ? undefined : w,
+        height: isNaN(h) ? undefined : h,
+        rotation: isNaN(rot) ? undefined : rot,
+        keepAspect
+    });
+
+    window.vectorEditor.updateVectorPropertiesPanel();
+    drawScene();
+    if (typeof immediateCalculateEstimatedTime === 'function') immediateCalculateEstimatedTime();
+});
+document.getElementById('vecDeleteElementBtn')?.addEventListener('click', () => {
+    if (!window.vectorEditor) return;
+    const ve = window.vectorEditor;
+
+    // Безье-контур
+    if (ve.selectedBezierContour) {
+        ve.deleteSelectedBezierContour();
+        ve.hideVectorPropertiesPanel();
+        ve.saveSnapshot();
+        drawScene();
+        if (typeof immediateCalculateEstimatedTime === 'function') immediateCalculateEstimatedTime();
+        return;
+    }
+
+    // Обычный элемент
+    if (ve.selectedElement) {
+        const el = ve.selectedElement;
+        // Снять выделение (убирает рамку/хэндлы)
+        ve.removeSelectionHandles();
+        ve.clearSelectionButtons();
+        // Удалить из DOM
+        if (el.parentNode) el.parentNode.removeChild(el);
+        // Сбросить ссылки
+        ve.selectedElement = null;
+        ve.selectedBezierContour = null;
+        ve.hideVectorPropertiesPanel();
+        ve.saveSnapshot();
+        drawScene();
+        if (typeof immediateCalculateEstimatedTime === 'function') immediateCalculateEstimatedTime();
+    }
+});
+
     // Кнопка «В безье»
     const toBezierBtn = document.getElementById('toBezierBtn');
     if (toBezierBtn) {
@@ -2497,6 +2592,19 @@ findAllConnectedBezierVectors(startVector) {
     return connected;
 }
 
+buildBezierContourPathData(vectors) {
+    if (!vectors || vectors.length === 0) return '';
+    let d = '';
+    for (const v of vectors) {
+        const fromPoint = this.state.bezierPoints[v.from];
+        const toPoint = this.state.bezierPoints[v.to];
+        if (!fromPoint || !toPoint) continue;
+        d += `M ${fromPoint.x} ${fromPoint.y} `;
+        d += `C ${v.control1.x} ${v.control1.y} ${v.control2.x} ${v.control2.y} ${toPoint.x} ${toPoint.y} `;
+    }
+    return d.trim();
+}
+
 buildBezierContourFakePath(startVector) {
     const vectors = this.findAllConnectedBezierVectors(startVector);
     if (vectors.length === 0) return null;
@@ -2777,6 +2885,7 @@ selectElement(element) {
     if (element) {
         this.showSelectionHandles(element);
         this.updateToBezierButtonVisibility(element);
+		this.updateVectorPropertiesPanel();
     }
 }
 
@@ -2905,6 +3014,7 @@ selectBezierContour(clickedVectorPath) {
     
     this.showSelectionHandles(contour.fakePath);
     this.updateToBezierButtonVisibility(contour.fakePath);
+	this.updateVectorPropertiesPanel();
 }
 
 // Скрывает path безье, точки и направляющие
@@ -3112,6 +3222,263 @@ clearSelection() {
     const toBezierBtn = document.getElementById('toBezierBtn');
     if (toBezierBtn) {
         toBezierBtn.style.display = 'none';
+    }
+	this.hideVectorPropertiesPanel();
+}
+
+updateVectorPropertiesPanel() {
+    const panel = document.getElementById('vectorPropertiesPanel');
+    if (!panel) return;
+
+
+    const props = this.getSelectedElementProperties();
+    if (!props) {
+        panel.style.display = 'none';
+        return;
+    }
+
+    panel.style.display = 'block';
+
+    const vecX = document.getElementById('vecElementX');
+    const vecY = document.getElementById('vecElementY');
+    const vecW = document.getElementById('vecElementWidth');
+    const vecH = document.getElementById('vecElementHeight');
+    const vecRot = document.getElementById('vecElementRotation');
+
+    if (vecX) vecX.value = props.x.toFixed(1);
+    if (vecY) vecY.value = props.y.toFixed(1);
+    if (vecW) vecW.value = props.width.toFixed(1);
+    if (vecH) vecH.value = props.height.toFixed(1);
+    if (vecRot) vecRot.value = props.rotation.toFixed(0);
+}
+
+hideVectorPropertiesPanel() {
+    const panel = document.getElementById('vectorPropertiesPanel');
+    if (panel) panel.style.display = 'none';
+}
+
+// Получить свойства выделенного элемента (в мм, Y вверх)
+getSelectedElementProperties() {
+    const el = this.selectedElement;
+    if (!el) return null;
+
+    // Безье-контур (фейковый path)
+    if (this.selectedBezierContour) {
+        const fakePath = this.selectedBezierContour.fakePath;
+        if (!fakePath) return null;
+        
+        const bbox = this.getElementBBox(fakePath);
+        const center = this.getElementCenter(fakePath);
+        const rotation = this.getElementRotation(fakePath);
+        
+        return {
+            tag: 'bezier-contour',
+            x: bbox.x,
+            y: bbox.y,
+            width: bbox.width,
+            height: bbox.height,
+            rotation: rotation.angle * 180 / Math.PI,
+            center: center,
+            canResize: true,
+            canRotate: true
+        };
+    }
+    
+    // Обычный элемент
+    const bbox = this.getElementBBox(el);
+    const center = this.getElementCenter(el);
+    const rotation = this.getElementRotation(el);
+
+    return {
+        tag: el.tagName.toLowerCase(),
+        x: bbox.x,
+        y: bbox.y,
+        width: bbox.width,
+        height: bbox.height,
+        rotation: rotation.angle * 180 / Math.PI,
+        center: center,
+        canResize: true,
+        canRotate: true
+    };
+}
+
+// Применить новые свойства
+setSelectedElementProperties(props) {
+    const el = this.selectedElement;
+    if (!el) return;
+
+    const { x, y, width, height, rotation, keepAspect } = props;
+
+    // ═══════════════════════════════════════════════════════════
+    // БЕЗЬЕ-КОНТУР
+    // ═══════════════════════════════════════════════════════════
+    if (this.selectedBezierContour) {
+        const contour = this.selectedBezierContour;
+        const fakePath = contour.fakePath;
+        if (!fakePath) return;
+
+        const oldBBox = this.getElementBBox(fakePath);
+        const oldCenter = this.getElementCenter(fakePath);
+
+        // ── 1. Перемещение ──
+        let dx = 0, dy = 0;
+        if (x !== undefined) dx = x - oldBBox.x;
+        if (y !== undefined) dy = y - oldBBox.y;
+
+        // ── 2. Масштаб ──
+        let sx = 1, sy = 1;
+        if (width !== undefined && oldBBox.width > 0.001) {
+            sx = width / oldBBox.width;
+        }
+        if (height !== undefined && oldBBox.height > 0.001) {
+            if (keepAspect) {
+                // Пропорционально: берём ширину как основу
+                if (width !== undefined) {
+                    sy = sx;
+                } else {
+                    // только высота — основа высота
+                    sx = height / oldBBox.height;
+                    sy = sx;
+                }
+            } else {
+                sy = height / oldBBox.height;
+            }
+        } else if (keepAspect && sx !== 1) {
+            sy = sx;
+        }
+
+        // Опорная точка — центр старого bbox
+        const cx = oldCenter.x;
+        const cy = oldCenter.y;
+
+        // ── 3. Применяем к точкам ──
+        const pointIndices = new Set();
+        for (const v of contour.vectors) {
+            pointIndices.add(v.from);
+            pointIndices.add(v.to);
+        }
+
+        for (const idx of pointIndices) {
+            const p = this.state.bezierPoints[idx];
+            if (!p) continue;
+            // масштаб вокруг (cx, cy), потом сдвиг
+            p.x = cx + (p.x - cx) * sx + dx;
+            p.y = cy + (p.y - cy) * sy + dy;
+            if (p.element) {
+                p.element.setAttribute('cx', p.x);
+                p.element.setAttribute('cy', p.y);
+            }
+        }
+
+        for (const v of contour.vectors) {
+            v.control1.x = cx + (v.control1.x - cx) * sx + dx;
+            v.control1.y = cy + (v.control1.y - cy) * sy + dy;
+            v.control2.x = cx + (v.control2.x - cx) * sx + dx;
+            v.control2.y = cy + (v.control2.y - cy) * sy + dy;
+            this.updateBezierVectorPath(v);
+            this.updateVectorGuides(v);
+        }
+
+        // ── 4. Перестраиваем fakePath ──
+        const newD = this.buildBezierContourPathData(contour.vectors);
+        if (newD) {
+            fakePath.setAttribute('d', newD);
+        }
+        // Запекаем transform в d (если был)
+        // (для безье fakePath не должен иметь transform, но на всякий)
+        fakePath.removeAttribute('transform');
+
+        // ── 5. Поворот ──
+        if (rotation !== undefined) {
+            const newCenter = this.getElementCenter(fakePath);
+            this.setElementRotation(fakePath, rotation, newCenter.x, newCenter.y);
+        }
+
+        this.updateSelectionHandles();
+        this.updateVectorPropertiesPanel();
+        this.saveSnapshot();
+        return;
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // ОБЫЧНЫЙ ЭЛЕМЕНТ (как было)
+    // ═══════════════════════════════════════════════════════════
+    const currentBBox = this.getElementBBox(el);
+    const dx = (x !== undefined ? x : currentBBox.x) - currentBBox.x;
+    const dy = (y !== undefined ? y : currentBBox.y) - currentBBox.y;
+
+    if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
+        this.translateElement(el, dx, dy);
+    }
+
+    if (width !== undefined && height !== undefined) {
+        const newBBox = {
+            x: currentBBox.x + dx,
+            y: currentBBox.y + dy,
+            width: width,
+            height: height
+        };
+        this.applyBBoxToElement(el, newBBox, this.getElementPosition(el));
+    }
+
+    if (rotation !== undefined) {
+        const center = this.getElementCenter(el);
+        this.setElementRotation(el, rotation, center.x, center.y);
+    }
+
+    this.updateSelectionHandles();
+    this.updateVectorPropertiesPanel();
+    this.saveSnapshot();
+}
+
+// Перемещение элемента (безье-контур или обычный)
+translateElement(el, dx, dy) {
+    if (this.selectedBezierContour) {
+        // Перемещаем все точки контура
+        const contour = this.selectedBezierContour;
+        const pointIndices = new Set();
+        for (const v of contour.vectors) {
+            pointIndices.add(v.from);
+            pointIndices.add(v.to);
+        }
+        for (const idx of pointIndices) {
+            const p = this.state.bezierPoints[idx];
+            if (p) {
+                p.x += dx;
+                p.y += dy;
+                if (p.element) {
+                    p.element.setAttribute('cx', p.x);
+                    p.element.setAttribute('cy', p.y);
+                }
+            }
+        }
+        for (const v of contour.vectors) {
+            v.control1.x += dx;
+            v.control1.y += dy;
+            v.control2.x += dx;
+            v.control2.y += dy;
+            this.updateBezierVectorPath(v);
+            this.updateVectorGuides(v);
+        }
+        return;
+    }
+
+    // Обычный элемент — как в doElementDrag
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'line') {
+        el.setAttribute('x1', (parseFloat(el.getAttribute('x1')) || 0) + dx);
+        el.setAttribute('y1', (parseFloat(el.getAttribute('y1')) || 0) + dy);
+        el.setAttribute('x2', (parseFloat(el.getAttribute('x2')) || 0) + dx);
+        el.setAttribute('y2', (parseFloat(el.getAttribute('y2')) || 0) + dy);
+    } else if (tag === 'rect') {
+        el.setAttribute('x', (parseFloat(el.getAttribute('x')) || 0) + dx);
+        el.setAttribute('y', (parseFloat(el.getAttribute('y')) || 0) + dy);
+    } else if (tag === 'circle' || tag === 'ellipse') {
+        el.setAttribute('cx', (parseFloat(el.getAttribute('cx')) || 0) + dx);
+        el.setAttribute('cy', (parseFloat(el.getAttribute('cy')) || 0) + dy);
+    } else if (tag === 'path') {
+        const d = el.getAttribute('d');
+        if (d) el.setAttribute('d', this.translatePath(d, dx, dy));
     }
 }
 
@@ -3554,6 +3921,7 @@ doElementDrag(e) {
     if (this.selectedElement === element) {
         this.updateSelectionHandles();
     }
+	this.updateVectorPropertiesPanel();
 }
 
 stopElementDrag() {
@@ -3616,6 +3984,7 @@ doPivotDrag(e) {
     this.pivotDragData.endY = coords.y;
     
     this.updatePivotPreview(coords.x, coords.y);
+	this.updateVectorPropertiesPanel();
 }
 
 // В stopPivotDrag - одно применение
@@ -3729,6 +4098,7 @@ doResize(e) {
     this.applyBBoxToElement(element, newBBox, data.position);
     
     this.updateSelectionHandles();
+	this.updateVectorPropertiesPanel();
 }
 
 applyBBoxToElement(element, bbox, originalPosition) {
@@ -3857,6 +4227,7 @@ doRotate(e) {
     
     // Обновляем рамку
     this.updateSelectionHandles();
+	this.updateVectorPropertiesPanel();
 }
 
 setupToolToggle() {
@@ -14087,555 +14458,6 @@ unwrapSVGElementToVectorLayer(index) {
     return true;
 }
 
-rectToPathWithArcs(x, y, w, h, rx, ry, toSheet, transformStr) {
-    // Ограничения rx/ry
-    rx = Math.min(rx, w / 2);
-    ry = Math.min(ry, h / 2);
-    
-    // Если rx/ry = 0 — обычный прямоугольник
-    if (rx === 0 || ry === 0) {
-        const pts = [
-            { x, y },
-            { x: x + w, y },
-            { x: x + w, y: y + h },
-            { x, y: y + h }
-        ];
-        const tPts = transformStr ? this.applyTransformToPoints(pts, transformStr) : pts;
-        const sPts = tPts.map(p => toSheet(p.x, p.y));
-        let d = `M ${sPts[0].x} ${sPts[0].y}`;
-        for (let i = 1; i < 4; i++) d += ` L ${sPts[i].x} ${sPts[i].y}`;
-        d += ' Z';
-        return d;
-    }
-    
-    // Точки (по часовой стрелке от левого верхнего угла)
-    const pts = [
-        { x: x + rx, y: y },                    // верх-лево (после дуги)
-        { x: x + w - rx, y: y },                // верх-право (до дуги)
-        { x: x + w, y: y + ry },                // право-верх (после дуги)
-        { x: x + w, y: y + h - ry },            // право-низ (до дуги)
-        { x: x + w - rx, y: y + h },            // низ-право (после дуги)
-        { x: x + rx, y: y + h },                // низ-лево (до дуги)
-        { x: x, y: y + h - ry },                // лево-низ (после дуги)
-        { x: x, y: y + ry }                     // лево-верх (до дуги)
-    ];
-    
-    const tPts = transformStr ? this.applyTransformToPoints(pts, transformStr) : pts;
-    
-    // Control points для дуг (k = 0.5523 * радиус)
-    const k = 0.5522847498;
-    const ctrlPts = [
-        // Верх-правая дуга: (x+w-rx, y) → (x+w, y+ry)
-        { c1: { x: x + w - rx + k * rx, y: y }, c2: { x: x + w, y: y + ry - k * ry } },
-        // Право-нижняя дуга: (x+w, y+h-ry) → (x+w-rx, y+h)
-        { c1: { x: x + w, y: y + h - ry + k * ry }, c2: { x: x + w - rx + k * rx, y: y + h } },
-        // Низ-левая дуга: (x+rx, y+h) → (x, y+h-ry)
-        { c1: { x: x + rx - k * rx, y: y + h }, c2: { x: x, y: y + h - ry + k * ry } },
-        // Лево-верхняя дуга: (x, y+ry) → (x+rx, y)
-        { c1: { x: x, y: y + ry - k * ry }, c2: { x: x + rx - k * rx, y: y } }
-    ];
-    
-    let tCtrl = ctrlPts;
-    if (transformStr) {
-        const allCtrlPts = ctrlPts.flatMap(c => [c.c1, c.c2]);
-        const tAllCtrl = this.applyTransformToPoints(allCtrlPts, transformStr);
-        tCtrl = [
-            { c1: tAllCtrl[0], c2: tAllCtrl[1] },
-            { c1: tAllCtrl[2], c2: tAllCtrl[3] },
-            { c1: tAllCtrl[4], c2: tAllCtrl[5] },
-            { c1: tAllCtrl[6], c2: tAllCtrl[7] }
-        ];
-    }
-    
-    const sPts = tPts.map(p => toSheet(p.x, p.y));
-    const sCtrl = tCtrl.map(c => ({
-        c1: toSheet(c.c1.x, c.c1.y),
-        c2: toSheet(c.c2.x, c.c2.y)
-    }));
-    
-    // Строим d
-    let d = `M ${sPts[0].x} ${sPts[0].y}`;
-    
-    // Верх-правая дуга (от p0 к p2 через p1... но p1 — прямой участок)
-    // На самом деле: p0 → p1 (прямая), p1 → p2 (дуга), p2 → p3 (прямая), ...
-    // Проще: идём по часовой: p0 → p1 (L), p1 → p2 (C), p2 → p3 (L), p3 → p4 (C)...
-    
-    // p0 → p1 (прямая)
-    d += ` L ${sPts[1].x} ${sPts[1].y}`;
-    // p1 → p2 (дуга, ctrl[0])
-    d += ` C ${sCtrl[0].c1.x} ${sCtrl[0].c1.y} ${sCtrl[0].c2.x} ${sCtrl[0].c2.y} ${sPts[2].x} ${sPts[2].y}`;
-    // p2 → p3 (прямая)
-    d += ` L ${sPts[3].x} ${sPts[3].y}`;
-    // p3 → p4 (дуга, ctrl[1])
-    d += ` C ${sCtrl[1].c1.x} ${sCtrl[1].c1.y} ${sCtrl[1].c2.x} ${sCtrl[1].c2.y} ${sPts[4].x} ${sPts[4].y}`;
-    // p4 → p5 (прямая)
-    d += ` L ${sPts[5].x} ${sPts[5].y}`;
-    // p5 → p6 (дуга, ctrl[2])
-    d += ` C ${sCtrl[2].c1.x} ${sCtrl[2].c1.y} ${sCtrl[2].c2.x} ${sCtrl[2].c2.y} ${sPts[6].x} ${sPts[6].y}`;
-    // p6 → p7 (прямая)
-    d += ` L ${sPts[7].x} ${sPts[7].y}`;
-    // p7 → p0 (дуга, ctrl[3])
-    d += ` C ${sCtrl[3].c1.x} ${sCtrl[3].c1.y} ${sCtrl[3].c2.x} ${sCtrl[3].c2.y} ${sPts[0].x} ${sPts[0].y}`;
-    
-    d += ' Z';
-    
-    return d;
-}
-
-ellipseToPathWithArcs(cx, cy, rx, ry, toSheet, transformStr) {
-    const pts = [
-        { x: cx + rx, y: cy },
-        { x: cx, y: cy + ry },
-        { x: cx - rx, y: cy },
-        { x: cx, y: cy - ry }
-    ];
-    
-    let tPts = transformStr ? this.applyTransformToPoints(pts, transformStr) : pts;
-    
-    const k = 0.5522847498;
-    const ctrlPts = [
-        { c1: { x: cx + rx, y: cy + k * ry }, c2: { x: cx + k * rx, y: cy + ry } },
-        { c1: { x: cx - k * rx, y: cy + ry }, c2: { x: cx - rx, y: cy + k * ry } },
-        { c1: { x: cx - rx, y: cy - k * ry }, c2: { x: cx - k * rx, y: cy - ry } },
-        { c1: { x: cx + k * rx, y: cy - ry }, c2: { x: cx + rx, y: cy - k * ry } }
-    ];
-    
-    let tCtrl = ctrlPts;
-    if (transformStr) {
-        const allCtrlPts = ctrlPts.flatMap(c => [c.c1, c.c2]);
-        const tAllCtrl = this.applyTransformToPoints(allCtrlPts, transformStr);
-        tCtrl = [
-            { c1: tAllCtrl[0], c2: tAllCtrl[1] },
-            { c1: tAllCtrl[2], c2: tAllCtrl[3] },
-            { c1: tAllCtrl[4], c2: tAllCtrl[5] },
-            { c1: tAllCtrl[6], c2: tAllCtrl[7] }
-        ];
-    }
-    
-    const sPts = tPts.map(p => toSheet(p.x, p.y));
-    const sCtrl = tCtrl.map(c => ({
-        c1: toSheet(c.c1.x, c.c1.y),
-        c2: toSheet(c.c2.x, c.c2.y)
-    }));
-    
-    let d = `M ${sPts[0].x} ${sPts[0].y} `;
-    for (let i = 0; i < 4; i++) {
-        const p3 = sPts[(i + 1) % 4];
-        d += `C ${sCtrl[i].c1.x} ${sCtrl[i].c1.y} ${sCtrl[i].c2.x} ${sCtrl[i].c2.y} ${p3.x} ${p3.y} `;
-    }
-    d += 'Z';
-    
-    return d;
-}
-
-circleToPathWithArcs(cx, cy, r, toSheet, transformStr) {
-    // 4 точки на круге (0°, 90°, 180°, 270°)
-    const pts = [
-        { x: cx + r, y: cy },        // 0°
-        { x: cx, y: cy + r },        // 90°
-        { x: cx - r, y: cy },        // 180°
-        { x: cx, y: cy - r }         // 270°
-    ];
-    
-    // Применяем transform к точкам (в системе исходного SVG)
-    let tPts = pts;
-    if (transformStr) {
-        tPts = this.applyTransformToPoints(pts, transformStr);
-    }
-    
-    // Каждый квадрант → кубическая Безье (alpha = 0.5523)
-    const k = 0.5522847498;  // 4/3 * (sqrt(2) - 1)
-    
-    // Control points для каждого квадранта (в системе исходного SVG)
-    const ctrlPts = [
-        // 0° → 90°
-        { c1: { x: cx + r, y: cy + k * r }, c2: { x: cx + k * r, y: cy + r } },
-        // 90° → 180°
-        { c1: { x: cx - k * r, y: cy + r }, c2: { x: cx - r, y: cy + k * r } },
-        // 180° → 270°
-        { c1: { x: cx - r, y: cy - k * r }, c2: { x: cx - k * r, y: cy - r } },
-        // 270° → 0° (замыкание)
-        { c1: { x: cx + k * r, y: cy - r }, c2: { x: cx + r, y: cy - k * r } }
-    ];
-    
-    // Применяем transform к control points
-    let tCtrl = ctrlPts;
-    if (transformStr) {
-        const allCtrlPts = ctrlPts.flatMap(c => [c.c1, c.c2]);
-        const tAllCtrl = this.applyTransformToPoints(allCtrlPts, transformStr);
-        tCtrl = [
-            { c1: tAllCtrl[0], c2: tAllCtrl[1] },
-            { c1: tAllCtrl[2], c2: tAllCtrl[3] },
-            { c1: tAllCtrl[4], c2: tAllCtrl[5] },
-            { c1: tAllCtrl[6], c2: tAllCtrl[7] }
-        ];
-    }
-    
-    // Переводим в систему листа (мм, Y вверх)
-    const sPts = tPts.map(p => toSheet(p.x, p.y));
-    const sCtrl = tCtrl.map(c => ({
-        c1: toSheet(c.c1.x, c.c1.y),
-        c2: toSheet(c.c2.x, c.c2.y)
-    }));
-    
-    // Строим d
-    let d = `M ${sPts[0].x} ${sPts[0].y} `;
-    for (let i = 0; i < 4; i++) {
-        const p3 = sPts[(i + 1) % 4];
-        d += `C ${sCtrl[i].c1.x} ${sCtrl[i].c1.y} ${sCtrl[i].c2.x} ${sCtrl[i].c2.y} ${p3.x} ${p3.y} `;
-    }
-    d += 'Z';
-    
-    return d;
-}
-
-applyTransformToPoints(points, transformStr) {
-    if (!transformStr || points.length === 0) return points;
-    
-    // Парсим transform в матрицу (у вас уже есть parseTransformString)
-    const matrix = this.parseTransformString(transformStr);
-    if (!matrix || this.isIdentityMatrix(matrix)) return points;
-    
-    // Применяем к каждой точке
-    return points.map(p => this.applyMatrixToPoint(matrix, p.x, p.y));
-}
-arcToCubic(x1, y1, rx, ry, xAxisRotationDeg, largeArcFlag, sweepFlag, x2, y2) {
-    // ─── 0. Вырожденные случаи ───
-    if (x1 === x2 && y1 === y2) return [];
-    if (rx === 0 || ry === 0) {
-        // Дуга вырождается в прямую
-        return [{
-            p0: { x: x1, y: y1 },
-            c1: { x: x1, y: y1 },
-            c2: { x: x2, y: y2 },
-            p3: { x: x2, y: y2 }
-        }];
-    }
-    
-    rx = Math.abs(rx);
-    ry = Math.abs(ry);
-    
-    // ─── 1. Параметры (Endpoint to Center) ───
-    const phi = (xAxisRotationDeg * Math.PI) / 180;
-    const cosPhi = Math.cos(phi);
-    const sinPhi = Math.sin(phi);
-    
-    // Шаг 1.1: сдвиг начала координат в середину
-    const dx = (x1 - x2) / 2;
-    const dy = (y1 - y2) / 2;
-    
-    // Шаг 1.2: поворот на -phi
-    const x1p = cosPhi * dx + sinPhi * dy;
-    const y1p = -sinPhi * dx + cosPhi * dy;
-    
-    // Шаг 1.3: коррекция радиусов (если слишком малы)
-    const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
-    if (lambda > 1) {
-        const s = Math.sqrt(lambda);
-        rx *= s;
-        ry *= s;
-    }
-    
-    // Шаг 1.4: центр в повёрнутой системе
-    const rx2 = rx * rx;
-    const ry2 = ry * ry;
-    const x1p2 = x1p * x1p;
-    const y1p2 = y1p * y1p;
-    
-    let num = rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2;
-    if (num < 0) num = 0;  // численная погрешность
-    const den = rx2 * y1p2 + ry2 * x1p2;
-    
-    let coef = Math.sqrt(num / den);
-    if (largeArcFlag === sweepFlag) coef = -coef;
-    
-    const cxp = coef * (rx * y1p) / ry;
-    const cyp = coef * -(ry * x1p) / rx;
-    
-    // Шаг 1.5: центр в исходной системе
-    const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
-    const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
-    
-    // ─── 2. Углы (Center to Angles) ───
-    const angle = (ux, uy, vx, vy) => {
-        const dot = ux * vx + uy * vy;
-        const len = Math.sqrt(ux * ux + uy * uy) * Math.sqrt(vx * vx + vy * vy);
-        if (len === 0) return 0;
-        let a = Math.acos(Math.max(-1, Math.min(1, dot / len)));
-        if (ux * vy - uy * vx < 0) a = -a;
-        return a;
-    };
-    
-    const theta1 = angle(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
-    let deltaTheta = angle(
-        (x1p - cxp) / rx, (y1p - cyp) / ry,
-        (-x1p - cxp) / rx, (-y1p - cyp) / ry
-    );
-    
-    // Ограничение delta_theta
-    if (!sweepFlag && deltaTheta > 0) deltaTheta -= 2 * Math.PI;
-    if (sweepFlag && deltaTheta < 0) deltaTheta += 2 * Math.PI;
-    
-    // ─── 3. Аппроксимация кубическими ───
-    // Разбиваем дугу на сегменты ≤ 90° (для точности)
-    const segments = Math.ceil(Math.abs(deltaTheta) / (Math.PI / 2));
-    const delta = deltaTheta / segments;
-    
-    const result = [];
-    let currentTheta = theta1;
-    let currentX = x1;
-    let currentY = y1;
-    
-    for (let i = 0; i < segments; i++) {
-        const nextTheta = currentTheta + delta;
-        
-        // Точка на эллипсе (в системе эллипса)
-        const cosT1 = Math.cos(currentTheta);
-        const sinT1 = Math.sin(currentTheta);
-        const cosT2 = Math.cos(nextTheta);
-        const sinT2 = Math.sin(nextTheta);
-        
-        // Производные (касательные) в системе эллипса
-        const dCosT1 = -sinT1;
-        const dSinT1 = cosT1;
-        const dCosT2 = -sinT2;
-        const dSinT2 = cosT2;
-        
-        // Коэффициент для control points (стандартный: 4/3 * tan(delta/4))
-        const alpha = (4 / 3) * Math.tan(delta / 4);
-        
-        // Control points в системе эллипса
-        const cp1x_e = cosT1 - alpha * dCosT1;
-        const cp1y_e = sinT1 - alpha * dSinT1;
-        const cp2x_e = cosT2 + alpha * dCosT2;
-        const cp2y_e = sinT2 + alpha * dSinT2;
-        
-        // Конечная точка в системе эллипса
-        const endX_e = cosT2;
-        const endY_e = sinT2;
-        
-        // Преобразование обратно: эллипс → повёрнутая система → исходная
-        const toWorld = (ex, ey) => ({
-            x: cx + rx * ex * cosPhi - ry * ey * sinPhi,
-            y: cy + rx * ex * sinPhi + ry * ey * cosPhi
-        });
-        
-        const c1 = toWorld(cp1x_e, cp1y_e);
-        const c2 = toWorld(cp2x_e, cp2y_e);
-        const p3 = toWorld(endX_e, endY_e);
-        
-        result.push({
-            p0: { x: currentX, y: currentY },
-            c1,
-            c2,
-            p3
-        });
-        
-        currentX = p3.x;
-        currentY = p3.y;
-        currentTheta = nextTheta;
-    }
-    
-    // Финальная коррекция: последняя точка должна точно совпасть с (x2, y2)
-    if (result.length > 0) {
-        result[result.length - 1].p3 = { x: x2, y: y2 };
-    }
-    
-    return result;
-}
-
-normalizePathToAbsolute(d) {
-    if (!d) return '';
-    
-    const commands = this.parsePathCommands(d); 
-    let curX = 0, curY = 0;
-    let startX = 0, startY = 0;
-    let prevCX = 0, prevCY = 0;  // предыдущая control-точка (для S/T)
-    let lastCmd = '';
-    
-    let result = '';
-    
-    for (const cmd of commands) {
-        const { command, params, isRelative } = cmd;
-        const upper = command.toUpperCase();
-        
-        // Абсолютные параметры
-        let abs = [...params];
-        if (isRelative && upper !== 'Z') {
-            for (let i = 0; i < abs.length; i += 2) {
-                abs[i] += curX;
-                if (i + 1 < abs.length) abs[i + 1] += curY;
-            }
-        }
-        
-        switch (upper) {
-            case 'M':
-                if (abs.length >= 2) {
-                    curX = abs[0];
-                    curY = abs[1];
-                    startX = curX;
-                    startY = curY;
-                    result += `M ${curX} ${curY} `;
-                    // Все последующие пары — L (стандарт SVG)
-                    for (let i = 2; i < abs.length; i += 2) {
-                        if (i + 1 >= abs.length) break;
-                        curX = abs[i];
-                        curY = abs[i+1];
-                        result += `L ${curX} ${curY} `;
-                    }
-                }
-                break;
-                
-            case 'L':
-                for (let i = 0; i < abs.length; i += 2) {
-                    if (i + 1 >= abs.length) break;
-                    curX = abs[i];
-                    curY = abs[i+1];
-                    result += `L ${curX} ${curY} `;
-                }
-                break;
-                
-            case 'H':
-                for (let i = 0; i < abs.length; i++) {
-                    curX = abs[i];
-                    result += `L ${curX} ${curY} `;
-                }
-                break;
-                
-            case 'V':
-                for (let i = 0; i < abs.length; i++) {
-                    curY = abs[i];
-                    result += `L ${curX} ${curY} `;
-                }
-                break;
-                
-            case 'C':
-                for (let i = 0; i < abs.length; i += 6) {
-                    if (i + 5 >= abs.length) break;
-                    const c1x = abs[i],   c1y = abs[i+1];
-                    const c2x = abs[i+2], c2y = abs[i+3];
-                    const x = abs[i+4],   y = abs[i+5];
-                    result += `C ${c1x} ${c1y} ${c2x} ${c2y} ${x} ${y} `;
-                    prevCX = c2x;
-                    prevCY = c2y;
-                    curX = x;
-                    curY = y;
-                }
-                break;
-                
-            case 'S':
-                // S → C: первая control-точка = отражение предыдущей
-                for (let i = 0; i < abs.length; i += 4) {
-                    if (i + 3 >= abs.length) break;
-                    const c2x = abs[i],   c2y = abs[i+1];
-                    const x = abs[i+2],   y = abs[i+3];
-                    
-                    let c1x, c1y;
-                    if (lastCmd === 'C' || lastCmd === 'S') {
-                        c1x = 2 * curX - prevCX;
-                        c1y = 2 * curY - prevCY;
-                    } else {
-                        c1x = curX;
-                        c1y = curY;
-                    }
-                    
-                    result += `C ${c1x} ${c1y} ${c2x} ${c2y} ${x} ${y} `;
-                    prevCX = c2x;
-                    prevCY = c2y;
-                    curX = x;
-                    curY = y;
-                }
-                break;
-                
-            case 'Q':
-                for (let i = 0; i < abs.length; i += 4) {
-                    if (i + 3 >= abs.length) break;
-                    const qx = abs[i], qy = abs[i+1];
-                    const x = abs[i+2], y = abs[i+3];
-                    result += `Q ${qx} ${qy} ${x} ${y} `;
-                    prevCX = qx;
-                    prevCY = qy;
-                    curX = x;
-                    curY = y;
-                }
-                break;
-                
-            case 'T':
-                // T → Q: control-точка = отражение предыдущей
-                for (let i = 0; i < abs.length; i += 2) {
-                    if (i + 1 >= abs.length) break;
-                    const x = abs[i], y = abs[i+1];
-                    
-                    let qx, qy;
-                    if (lastCmd === 'Q' || lastCmd === 'T') {
-                        qx = 2 * curX - prevCX;
-                        qy = 2 * curY - prevCY;
-                    } else {
-                        qx = curX;
-                        qy = curY;
-                    }
-                    
-                    result += `Q ${qx} ${qy} ${x} ${y} `;
-                    prevCX = qx;
-                    prevCY = qy;
-                    curX = x;
-                    curY = y;
-                }
-                break;
-                
-            case 'A':
-                for (let i = 0; i < abs.length; i += 7) {
-                    if (i + 6 >= abs.length) break;
-                    const rx = abs[i], ry = abs[i+1], rot = abs[i+2];
-                    const laf = abs[i+3], sf = abs[i+4];
-                    const x = abs[i+5], y = abs[i+6];
-                    result += `A ${rx} ${ry} ${rot} ${laf} ${sf} ${x} ${y} `;
-                    curX = x;
-                    curY = y;
-                }
-                break;
-                
-            case 'Z':
-                result += 'Z ';
-                curX = startX;
-                curY = startY;
-                break;
-        }
-        
-        lastCmd = upper;
-    }
-    
-    return result.trim();
-}
-
-curvesToBezierData(curves) {
-    if (!curves || curves.length === 0) return { points: [], vectors: [] };
-    
-    const points = [];
-    const vectors = [];
-    const EPS = 0.01;
-    
-    const findOrAdd = (x, y) => {
-        for (let i = 0; i < points.length; i++) {
-            if (Math.hypot(points[i].x - x, points[i].y - y) < EPS) return i;
-        }
-        points.push({ x, y });
-        return points.length - 1;
-    };
-    
-    for (const c of curves) {
-        const fromIdx = findOrAdd(c.p0.x, c.p0.y);
-        const toIdx = findOrAdd(c.p3.x, c.p3.y);
-        vectors.push({
-            from: fromIdx,
-            to: toIdx,
-            control1: { x: c.c1.x, y: c.c1.y, belongsTo: fromIdx },
-            control2: { x: c.c2.x, y: c.c2.y, belongsTo: toIdx }
-        });
-    }
-    
-    return { points, vectors };
-}
 vectorElementToPoints(elem) {
     if (!elem) return [];
     
@@ -14741,667 +14563,574 @@ importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0) {
     const doc = parser.parseFromString(svgContent, 'image/svg+xml');
     const svgEl = doc.querySelector('svg');
     if (!svgEl) return { elements: [], bbox: null, width: 0, height: 0 };
-    
-    // ─── viewBox ───
+
+    // ─── 1. Старый проверенный парсер ───
+    svgPaths.paths = [];                     // очистить глобальное хранилище
+    extractPathsFromSvg(svgEl, '', null);    // заполнить svgPaths.paths
+
+    if (!svgPaths.paths || svgPaths.paths.length === 0) {
+        console.warn('[import] extractPathsFromSvg не нашёл путей');
+        return { elements: [], bbox: null, width: 0, height: 0 };
+    }
+
+    // ─── 2. Конвертировать в полилинии (в координатах SVG) ───
+    const rawPolylines = convertSvgPathsToVectorPaths();
+    if (!rawPolylines || rawPolylines.length === 0) {
+        console.warn('[import] convertSvgPathsToVectorPaths не дал путей');
+        return { elements: [], bbox: null, width: 0, height: 0 };
+    }
+
+    // ─── 3. viewBox ───
     let vbX = 0, vbY = 0, vbW = 100, vbH = 100;
     const vb = svgEl.getAttribute('viewBox');
     if (vb) {
-        const parts = vb.split(/[\s,]+/).map(Number);
-        if (parts.length >= 4) {
-            vbX = parts[0]; vbY = parts[1];
-            vbW = parts[2]; vbH = parts[3];
-        }
+        const p = vb.split(/[\s,]+/).map(Number);
+        if (p.length >= 4) { vbX = p[0]; vbY = p[1]; vbW = p[2]; vbH = p[3]; }
+    } else {
+        // если нет viewBox — используем width/height
+        const w = parseFloat(svgEl.getAttribute('width')) || 100;
+        const h = parseFloat(svgEl.getAttribute('height')) || 100;
+        vbW = w; vbH = h;
     }
-    
-    // ─── toSheet: SVG (viewBox) → МИР (мм, Y вверх) ───
-    const toSheet = (x, y) => {
-        const sx = (x - vbX) / vbW * sheetWidth;
-        const sy = (y - vbY) / vbH * sheetHeight;
-        return { x: sx + offsetX, y: sheetHeight - sy + offsetY };
-    };
-    
-    // ─── Сбор примитивов в МИРОВЫХ координатах ───
-    const elements = [];
-    const els = doc.querySelectorAll('line, rect, circle, ellipse, polyline, polygon, path');
-    
-    for (const el of els) {
-        const tag = el.tagName.toLowerCase();
-        const transform = el.getAttribute('transform') || '';
-		const swRaw = el.getAttribute('stroke-width');
-		let swMM;
-		if (swRaw !== null && swRaw !== '') {
-			const swNum = parseFloat(swRaw);
-			if (!isNaN(swNum)) {
-				// Нормализация: px viewBox → мм листа
-				// (если SVG в мм — коэффициент 1, если в px — sheetWidth/vbW)
-				swMM = swNum * (sheetWidth / vbW);
-			} else {
-				swMM = typeof strokeWidth !== 'undefined' ? strokeWidth : 0.3;
-			}
-		} else {
-			swMM = typeof strokeWidth !== 'undefined' ? strokeWidth : 0.3;
-		}
 
-		const style = {
-			stroke: el.getAttribute('stroke') || (typeof strokeColor !== 'undefined' ? strokeColor : '#000000'),
-			strokeWidth: swMM,
-			fill: el.getAttribute('fill') || 'none',
-			strokeLinecap: el.getAttribute('stroke-linecap') || 'round',
-			strokeLinejoin: el.getAttribute('stroke-linejoin') || 'round'
-		};
-        
-        if (tag === 'line') {
-            const x1 = parseFloat(el.getAttribute('x1')) || 0;
-            const y1 = parseFloat(el.getAttribute('y1')) || 0;
-            const x2 = parseFloat(el.getAttribute('x2')) || 0;
-            const y2 = parseFloat(el.getAttribute('y2')) || 0;
-            const pts = this.applyTransformToPoints(
-                [toSheet(x1, y1), toSheet(x2, y2)], transform
-            );
-            elements.push({
-                tag: 'line',
-                attrs: {
-                    x1: String(pts[0].x), y1: String(pts[0].y),
-                    x2: String(pts[1].x), y2: String(pts[1].y),
-                    ...style
-                }
-            });
-        }
-        else if (tag === 'rect') {
-            const x = parseFloat(el.getAttribute('x')) || 0;
-            const y = parseFloat(el.getAttribute('y')) || 0;
-            const w = parseFloat(el.getAttribute('width')) || 0;
-            const h = parseFloat(el.getAttribute('height')) || 0;
-            const rx = parseFloat(el.getAttribute('rx')) || 0;
-            const ry = parseFloat(el.getAttribute('ry')) || 0;
-            
-            if (rx === 0 && ry === 0 && !transform) {
-                const p1 = toSheet(x, y);
-                const p2 = toSheet(x + w, y + h);
-                elements.push({
-                    tag: 'rect',
-                    attrs: {
-                        x: String(Math.min(p1.x, p2.x)),
-                        y: String(Math.min(p1.y, p2.y)),
-                        width: String(Math.abs(p2.x - p1.x)),
-                        height: String(Math.abs(p2.y - p1.y)),
-                        ...style
-                    }
-                });
-            } else {
-                const d = this.rectToPathWithArcs(x, y, w, h, rx, ry, toSheet, transform);
-                elements.push({ tag: 'path', attrs: { d, ...style } });
-            }
-        }
-        else if (tag === 'circle') {
-            const cx = parseFloat(el.getAttribute('cx')) || 0;
-            const cy = parseFloat(el.getAttribute('cy')) || 0;
-            const r = parseFloat(el.getAttribute('r')) || 0;
-            
-            if (!transform) {
-                const c = toSheet(cx, cy);
-                elements.push({
-                    tag: 'circle',
-                    attrs: {
-                        cx: String(c.x), cy: String(c.y),
-                        r: String(r * sheetWidth / vbW),
-                        ...style
-                    }
-                });
-            } else {
-                const d = this.circleToPathWithArcs(cx, cy, r, toSheet, transform);
-                elements.push({ tag: 'path', attrs: { d, ...style } });
-            }
-        }
-        else if (tag === 'ellipse') {
-            const cx = parseFloat(el.getAttribute('cx')) || 0;
-            const cy = parseFloat(el.getAttribute('cy')) || 0;
-            const rx = parseFloat(el.getAttribute('rx')) || 0;
-            const ry = parseFloat(el.getAttribute('ry')) || 0;
-            
-            if (!transform) {
-                const c = toSheet(cx, cy);
-                elements.push({
-                    tag: 'ellipse',
-                    attrs: {
-                        cx: String(c.x), cy: String(c.y),
-                        rx: String(rx * sheetWidth / vbW),
-                        ry: String(ry * sheetHeight / vbH),
-                        ...style
-                    }
-                });
-            } else {
-                const d = this.ellipseToPathWithArcs(cx, cy, rx, ry, toSheet, transform);
-                elements.push({ tag: 'path', attrs: { d, ...style } });
-            }
-        }
-        else if (tag === 'polyline' || tag === 'polygon') {
-            const pts = (el.getAttribute('points') || '').trim().split(/[\s,]+/).map(Number);
-            if (pts.length < 4) continue;
-            const points = [];
-            for (let i = 0; i < pts.length; i += 2) {
-                points.push(toSheet(pts[i], pts[i+1]));
-            }
-            const tPts = this.applyTransformToPoints(points, transform);
-            let d = `M ${tPts[0].x} ${tPts[0].y}`;
-            for (let i = 1; i < tPts.length; i++) {
-                d += ` L ${tPts[i].x} ${tPts[i].y}`;
-            }
-            if (tag === 'polygon') d += ' Z';
-            elements.push({ tag: 'path', attrs: { d, ...style } });
-        }
-        else if (tag === 'path') {
-            const d = el.getAttribute('d');
-            if (!d) continue;
-            const absD = this.normalizePathToAbsolute(d);
-            const result = this.parsePathToPrimitives(absD, toSheet, transform);
-            
-            if (result.linesD) {
-                elements.push({ tag: 'path', attrs: { d: result.linesD, ...style } });
-            }
-            if (result.curves.length > 0) {
-                const bezData = this.curvesToBezierData(result.curves);
-                elements.push({
-                    tag: 'bezier',
-                    points: bezData.points,
-                    vectors: bezData.vectors,
-                    style
-                });
-            }
-        }
+    // ─── 4. preserveAspectRatio (вписывание с сохранением пропорций) ───
+    const par = (svgEl.getAttribute('preserveAspectRatio') || 'xMidYMid meet').trim();
+    const parParts = par.split(/\s+/);
+    const parAlign = parParts[0] || 'xMidYMid';
+    const parMeet = parParts[1] || 'meet';
+
+    const targetW = Math.max(1, sheetWidth - offsetX * 2);
+    const targetH = Math.max(1, sheetHeight - offsetY * 2);
+
+    let scaleX, scaleY;
+    if (parMeet === 'none') {
+        scaleX = targetW / vbW;
+        scaleY = targetH / vbH;
+    } else {
+        const sx = targetW / vbW;
+        const sy = targetH / vbH;
+        const s = (parMeet === 'slice') ? Math.max(sx, sy) : Math.min(sx, sy);
+        scaleX = scaleY = s;
     }
-    
-    // ─── BBox по мировым точкам ───
+
+    const realW = vbW * scaleX;
+    const realH = vbH * scaleY;
+    let alignX = 0, alignY = 0;
+    if (parAlign.includes('xMid')) alignX = (targetW - realW) / 2;
+    else if (parAlign.includes('xMax')) alignX = targetW - realW;
+    if (parAlign.includes('YMid')) alignY = (targetH - realH) / 2;
+    else if (parAlign.includes('YMax')) alignY = targetH - realH;
+
+    // SVG (viewBox) → мир (мм, Y вверх)
+    const toWorld = (x, y) => {
+        const sx = (x - vbX) * scaleX + alignX + offsetX;
+        const sy = (y - vbY) * scaleY + alignY + offsetY;
+        return { x: sx, y: sheetHeight - sy };
+    };
+
+    // ─── 5. Перевести все полилинии в мир ───
+    const worldPolylines = [];
+    for (const poly of rawPolylines) {
+        if (!poly || poly.length < 2) continue;
+        const pts = poly.map(p => toWorld(p.x, p.y));
+        if (pts.length >= 2) worldPolylines.push(pts);
+    }
+
+    if (worldPolylines.length === 0) {
+        return { elements: [], bbox: null, width: 0, height: 0 };
+    }
+
+    // ─── 6. BBox ───
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const elem of elements) {
-        const pts = this.vectorElementToPoints(elem);
-        for (const p of pts) {
+    for (const poly of worldPolylines) {
+        for (const p of poly) {
             if (p.x < minX) minX = p.x;
             if (p.y < minY) minY = p.y;
             if (p.x > maxX) maxX = p.x;
             if (p.y > maxY) maxY = p.y;
         }
     }
-    
-    if (!isFinite(minX)) {
-        return { elements: [], bbox: null, width: 0, height: 0 };
-    }
-    
+    if (!isFinite(minX)) return { elements: [], bbox: null, width: 0, height: 0 };
+
     const width = maxX - minX;
     const height = maxY - minY;
-    if (width <= 0 || height <= 0) {
-        return { elements: [], bbox: null, width: 0, height: 0 };
-    }
-    
-    // ─── worldToLocal: МИР (Y вверх) → ЛОКАЛЬНЫЕ SVGElement (Y вниз) ───
-    const worldToLocal = (wx, wy) => ({
-        x: wx - minX,
-        y: height - (wy - minY)
-    });
-    
-    // Перевести строку d из мировых в локальные
-    const worldToLocalD = (d) => {
-        if (!d) return d;
-        const cmds = this.parsePathCommands(d);
-        let curX = 0, curY = 0, startX = 0, startY = 0;
-        let out = '';
-        
-        for (const cmd of cmds) {
-            const { command, params, isRelative } = cmd;
-            const upper = command.toUpperCase();
-            
-            let abs = [...params];
-            if (isRelative && upper !== 'Z') {
-                for (let i = 0; i < abs.length; i += 2) {
-                    abs[i] += curX;
-                    if (i + 1 < abs.length) abs[i + 1] += curY;
-                }
+    if (width <= 0 || height <= 0) return { elements: [], bbox: null, width: 0, height: 0 };
+
+    // ─── 7. В ЛОКАЛЬНЫЕ (Y вниз, от 0) — как ждёт SVGElement ───
+    const worldToLocal = (wx, wy) => ({ x: wx - minX, y: height - (wy - minY) });
+
+    const elements = worldPolylines.map(poly => {
+        const localPts = poly.map(p => worldToLocal(p.x, p.y));
+        let d = `M ${localPts[0].x} ${localPts[0].y}`;
+        for (let i = 1; i < localPts.length; i++) {
+            d += ` L ${localPts[i].x} ${localPts[i].y}`;
+        }
+        return {
+            tag: 'path',
+            attrs: {
+                d,
+                stroke: (this.state.strokeColor || '#000000'),
+                strokeWidth: (this.state.strokeWidth || 0.3),
+                fill: 'none',
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round'
             }
-            
-            switch (upper) {
-                case 'M': {
-                    if (abs.length < 2) break;
-                    curX = abs[0]; curY = abs[1];
-                    startX = curX; startY = curY;
-                    const p = worldToLocal(curX, curY);
-                    out += `M ${p.x} ${p.y} `;
-                    for (let i = 2; i < abs.length; i += 2) {
-                        if (i + 1 >= abs.length) break;
-                        curX = abs[i]; curY = abs[i+1];
-                        const pp = worldToLocal(curX, curY);
-                        out += `L ${pp.x} ${pp.y} `;
-                    }
-                    break;
-                }
-                case 'L': {
-                    for (let i = 0; i < abs.length; i += 2) {
-                        if (i + 1 >= abs.length) break;
-                        curX = abs[i]; curY = abs[i+1];
-                        const p = worldToLocal(curX, curY);
-                        out += `L ${p.x} ${p.y} `;
-                    }
-                    break;
-                }
-                case 'H': {
-                    for (let i = 0; i < abs.length; i++) {
-                        curX = abs[i];
-                        const p = worldToLocal(curX, curY);
-                        out += `L ${p.x} ${p.y} `;
-                    }
-                    break;
-                }
-                case 'V': {
-                    for (let i = 0; i < abs.length; i++) {
-                        curY = abs[i];
-                        const p = worldToLocal(curX, curY);
-                        out += `L ${p.x} ${p.y} `;
-                    }
-                    break;
-                }
-                case 'C': {
-                    for (let i = 0; i < abs.length; i += 6) {
-                        if (i + 5 >= abs.length) break;
-                        const c1 = worldToLocal(abs[i], abs[i+1]);
-                        const c2 = worldToLocal(abs[i+2], abs[i+3]);
-                        const p  = worldToLocal(abs[i+4], abs[i+5]);
-                        out += `C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${p.x} ${p.y} `;
-                        curX = abs[i+4]; curY = abs[i+5];
-                    }
-                    break;
-                }
-                case 'Q': {
-                    for (let i = 0; i < abs.length; i += 4) {
-                        if (i + 3 >= abs.length) break;
-                        const c = worldToLocal(abs[i], abs[i+1]);
-                        const p = worldToLocal(abs[i+2], abs[i+3]);
-                        out += `Q ${c.x} ${c.y} ${p.x} ${p.y} `;
-                        curX = abs[i+2]; curY = abs[i+3];
-                    }
-                    break;
-                }
-                case 'S': {
-                    for (let i = 0; i < abs.length; i += 4) {
-                        if (i + 3 >= abs.length) break;
-                        const c = worldToLocal(abs[i], abs[i+1]);
-                        const p = worldToLocal(abs[i+2], abs[i+3]);
-                        out += `S ${c.x} ${c.y} ${p.x} ${p.y} `;
-                        curX = abs[i+2]; curY = abs[i+3];
-                    }
-                    break;
-                }
-                case 'T': {
-                    for (let i = 0; i < abs.length; i += 2) {
-                        if (i + 1 >= abs.length) break;
-                        const p = worldToLocal(abs[i], abs[i+1]);
-                        out += `T ${p.x} ${p.y} `;
-                        curX = abs[i]; curY = abs[i+1];
-                    }
-                    break;
-                }
-                case 'A': {
-                    for (let i = 0; i < abs.length; i += 7) {
-                        if (i + 6 >= abs.length) break;
-                        const rx = abs[i], ry = abs[i+1], ar = abs[i+2];
-                        const laf = abs[i+3], sf = abs[i+4];
-                        const p = worldToLocal(abs[i+5], abs[i+6]);
-                        out += `A ${rx} ${ry} ${ar} ${laf} ${sf} ${p.x} ${p.y} `;
-                        curX = abs[i+5]; curY = abs[i+6];
-                    }
-                    break;
-                }
-                case 'Z':
-                    out += 'Z ';
-                    curX = startX; curY = startY;
-                    break;
-            }
-        }
-        return out.trim();
-    };
-    
-    // ─── Перевод ВСЕХ elements из МИРОВЫХ в ЛОКАЛЬНЫЕ ───
-    const localElements = elements.map(elem => {
-        // Безье
-        if (elem.tag === 'bezier') {
-            const localPoints = elem.points.map(p => worldToLocal(p.x, p.y));
-            const localVectors = elem.vectors.map(v => ({
-                from: v.from, to: v.to,
-                control1: (() => { const p = worldToLocal(v.control1.x, v.control1.y); return { x: p.x, y: p.y }; })(),
-                control2: (() => { const p = worldToLocal(v.control2.x, v.control2.y); return { x: p.x, y: p.y }; })(),
-                stroke: v.stroke, strokeWidth: v.strokeWidth,
-                strokeLinecap: v.strokeLinecap, strokeLinejoin: v.strokeLinejoin
-            }));
-            return { tag: 'bezier', points: localPoints, vectors: localVectors, style: elem.style };
-        }
-        
-        // Обычный примитив
-        const attrs = { ...elem.attrs };
-        const tag = elem.tag;
-        
-        if (tag === 'path') {
-            if (attrs.d) attrs.d = worldToLocalD(attrs.d);
-        } else if (tag === 'line') {
-            const p1 = worldToLocal(parseFloat(attrs.x1) || 0, parseFloat(attrs.y1) || 0);
-            const p2 = worldToLocal(parseFloat(attrs.x2) || 0, parseFloat(attrs.y2) || 0);
-            attrs.x1 = String(p1.x); attrs.y1 = String(p1.y);
-            attrs.x2 = String(p2.x); attrs.y2 = String(p2.y);
-        } else if (tag === 'rect') {
-            const c1 = worldToLocal(parseFloat(attrs.x) || 0, parseFloat(attrs.y) || 0);
-            const c2 = worldToLocal(
-                (parseFloat(attrs.x) || 0) + (parseFloat(attrs.width) || 0),
-                (parseFloat(attrs.y) || 0) + (parseFloat(attrs.height) || 0)
-            );
-            attrs.x = String(Math.min(c1.x, c2.x));
-            attrs.y = String(Math.min(c1.y, c2.y));
-            attrs.width = String(Math.abs(c2.x - c1.x));
-            attrs.height = String(Math.abs(c2.y - c1.y));
-        } else if (tag === 'circle') {
-            const c = worldToLocal(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
-            attrs.cx = String(c.x); attrs.cy = String(c.y);
-            // r не меняется (масштаб применяется при unwrap)
-        } else if (tag === 'ellipse') {
-            const c = worldToLocal(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
-            attrs.cx = String(c.x); attrs.cy = String(c.y);
-            // rx/ry не меняются
-        }
-        
-        return { tag, attrs };
+        };
     });
-    
+
+    console.log(`[import] OK: ${elements.length} путей, ${width.toFixed(1)}×${height.toFixed(1)} мм`);
+
     return {
-        elements: localElements,   // ← ЛОКАЛЬНЫЕ (Y вниз, от 0)
+        elements,
         bbox: { minX, minY, maxX, maxY },
         width,
         height
     };
-}
-parsePathToPrimitives(d, toSheet, transformStr = '') {
-    if (!d) return { lines: [], curves: [], linesD: '' };
-    
-    const commands = this.parsePathCommands(d);
-    if (!commands || commands.length === 0) {
-        return { lines: [], curves: [], linesD: '' };
-    }
-    
-    // ─── Матрица transform (если есть) ───
-    const matrix = transformStr ? this.parseTransformString(transformStr) : null;
-    const hasMatrix = matrix && !this.isIdentityMatrix(matrix);
-    
-    // ─── project: transform (если есть) + toSheet ───
-    const project = (x, y) => {
-        let px = x, py = y;
-        if (hasMatrix) {
-            const t = this.applyMatrixToPoint(matrix, x, y);
-            px = t.x;
-            py = t.y;
-        }
-        return toSheet(px, py);
-    };
-    
-    // ─── Состояние ───
-    const lines = [];
-    const curves = [];
-    let linesD = '';
-    
-    let curX = 0, curY = 0;       // текущая точка (абсолютная, в системе SVG)
-    let startX = 0, startY = 0;   // начало подпути (для Z)
-    let prevCX = 0, prevCY = 0;   // предыдущая control-точка (для S/T)
-    let lastCmd = '';             // последняя команда (для S/T)
-    
-    // ─── Вспомогательные ───
-    // Добавить линию (from → to) и записать в linesD
-    const addLine = (x1, y1, x2, y2) => {
-        const from = project(x1, y1);
-        const to = project(x2, y2);
-        lines.push({ from, to });
-        linesD += `L ${to.x} ${to.y} `;
-    };
-    
-    // Добавить кубическую Безье (p0 → p3 через c1, c2)
-    const addCubic = (x0, y0, c1x, c1y, c2x, c2y, x3, y3) => {
-        curves.push({
-            p0: project(x0, y0),
-            c1: project(c1x, c1y),
-            c2: project(c2x, c2y),
-            p3: project(x3, y3)
-        });
-    };
-    
-    // ─── Обход команд ───
-    for (const cmd of commands) {
-        const { command, params, isRelative } = cmd;
-        const upper = command.toUpperCase();
-        
-        // Переводим параметры в абсолютные
-        let abs = [...params];
-        if (isRelative && upper !== 'Z') {
-            for (let i = 0; i < abs.length; i += 2) {
-                abs[i] += curX;
-                if (i + 1 < abs.length) abs[i + 1] += curY;
-            }
-        }
-        
-        switch (upper) {
-            // ─────────────────────────────────────────────
-            case 'M': {
-                // M x y [x y ...] — первая пара = moveTo, остальные = lineTo
-                if (abs.length < 2) break;
-                
-                // Первая пара — начало нового подпути
-                curX = abs[0];
-                curY = abs[1];
-                startX = curX;
-                startY = curY;
-                
-                const p = project(curX, curY);
-                linesD += `M ${p.x} ${p.y} `;
-                
-                // Остальные пары — L (стандарт SVG)
-                for (let i = 2; i < abs.length; i += 2) {
-                    if (i + 1 >= abs.length) break;
-                    addLine(curX, curY, abs[i], abs[i + 1]);
-                    curX = abs[i];
-                    curY = abs[i + 1];
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'L': {
-                // L x y [x y ...] — lineTo
-                for (let i = 0; i < abs.length; i += 2) {
-                    if (i + 1 >= abs.length) break;
-                    addLine(curX, curY, abs[i], abs[i + 1]);
-                    curX = abs[i];
-                    curY = abs[i + 1];
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'H': {
-                // H x [x ...] — горизонтальная линия (y не меняется)
-                for (let i = 0; i < abs.length; i++) {
-                    addLine(curX, curY, abs[i], curY);
-                    curX = abs[i];
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'V': {
-                // V y [y ...] — вертикальная линия (x не меняется)
-                for (let i = 0; i < abs.length; i++) {
-                    addLine(curX, curY, curX, abs[i]);
-                    curY = abs[i];
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'C': {
-                // C x1 y1 x2 y2 x y [x1 y1 x2 y2 x y ...] — кубическая
-                for (let i = 0; i < abs.length; i += 6) {
-                    if (i + 5 >= abs.length) break;
-                    const c1x = abs[i],   c1y = abs[i + 1];
-                    const c2x = abs[i + 2], c2y = abs[i + 3];
-                    const ex  = abs[i + 4], ey  = abs[i + 5];
-                    
-                    addCubic(curX, curY, c1x, c1y, c2x, c2y, ex, ey);
-                    
-                    prevCX = c2x;
-                    prevCY = c2y;
-                    curX = ex;
-                    curY = ey;
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'S': {
-                // S x2 y2 x y [x2 y2 x y ...] — гладкая кубическая
-                // Первая control = отражение prevC относительно cur,
-                // если предыдущая команда была C или S; иначе = cur.
-                for (let i = 0; i < abs.length; i += 4) {
-                    if (i + 3 >= abs.length) break;
-                    const c2x = abs[i],   c2y = abs[i + 1];
-                    const ex  = abs[i + 2], ey  = abs[i + 3];
-                    
-                    let c1x, c1y;
-                    if (lastCmd === 'C' || lastCmd === 'S') {
-                        c1x = 2 * curX - prevCX;
-                        c1y = 2 * curY - prevCY;
-                    } else {
-                        c1x = curX;
-                        c1y = curY;
-                    }
-                    
-                    addCubic(curX, curY, c1x, c1y, c2x, c2y, ex, ey);
-                    
-                    prevCX = c2x;
-                    prevCY = c2y;
-                    curX = ex;
-                    curY = ey;
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'Q': {
-                // Q qx qy x y [qx qy x y ...] — квадратичная → C
-                for (let i = 0; i < abs.length; i += 4) {
-                    if (i + 3 >= abs.length) break;
-                    const qx = abs[i],   qy = abs[i + 1];
-                    const ex = abs[i + 2], ey = abs[i + 3];
-                    
-                    // Q → C (точная формула)
-                    const c1x = curX + (2/3) * (qx - curX);
-                    const c1y = curY + (2/3) * (qy - curY);
-                    const c2x = ex  + (2/3) * (qx - ex);
-                    const c2y = ey  + (2/3) * (qy - ey);
-                    
-                    addCubic(curX, curY, c1x, c1y, c2x, c2y, ex, ey);
-                    
-                    prevCX = qx;
-                    prevCY = qy;
-                    curX = ex;
-                    curY = ey;
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'T': {
-                // T x y [x y ...] — гладкая квадратичная
-                // Control = отражение prevC относительно cur,
-                // если предыдущая команда была Q или T; иначе = cur.
-                for (let i = 0; i < abs.length; i += 2) {
-                    if (i + 1 >= abs.length) break;
-                    const ex = abs[i], ey = abs[i + 1];
-                    
-                    let qx, qy;
-                    if (lastCmd === 'Q' || lastCmd === 'T') {
-                        qx = 2 * curX - prevCX;
-                        qy = 2 * curY - prevCY;
-                    } else {
-                        qx = curX;
-                        qy = curY;
-                    }
-                    
-                    // Q → C
-                    const c1x = curX + (2/3) * (qx - curX);
-                    const c1y = curY + (2/3) * (qy - curY);
-                    const c2x = ex  + (2/3) * (qx - ex);
-                    const c2y = ey  + (2/3) * (qy - ey);
-                    
-                    addCubic(curX, curY, c1x, c1y, c2x, c2y, ex, ey);
-                    
-                    prevCX = qx;
-                    prevCY = qy;
-                    curX = ex;
-                    curY = ey;
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'A': {
-                // A rx ry x-axis-rotation large-arc-flag sweep-flag x y
-                // [7 параметров на сегмент]
-                for (let i = 0; i < abs.length; i += 7) {
-                    if (i + 6 >= abs.length) break;
-                    const rx = abs[i], ry = abs[i + 1], rot = abs[i + 2];
-                    const laf = abs[i + 3], sf = abs[i + 4];
-                    const ex = abs[i + 5], ey = abs[i + 6];
-                    
-                    // A → C (аппроксимация дуги кубическими)
-                    const arcSegs = this.arcToCubic(
-                        curX, curY, rx, ry, rot, laf, sf, ex, ey
-                    );
-                    
-                    for (const seg of arcSegs) {
-                        addCubic(
-                            seg.p0.x, seg.p0.y,
-                            seg.c1.x, seg.c1.y,
-                            seg.c2.x, seg.c2.y,
-                            seg.p3.x, seg.p3.y
-                        );
-                    }
-                    
-                    // Для S/T: после A control-точки "сбрасываются"
-                    // (S/T после A ведут себя как после M/L — c1 = cur)
-                    prevCX = curX;
-                    prevCY = curY;
-                    curX = ex;
-                    curY = ey;
-                }
-                break;
-            }
-            
-            // ─────────────────────────────────────────────
-            case 'Z': {
-                // Z / z — закрыть подпуть: линия от cur к start
-                if (curX !== startX || curY !== startY) {
-                    addLine(curX, curY, startX, startY);
-                    curX = startX;
-                    curY = startY;
-                }
-                // linesD: 'Z' — для замыкания пути
-                linesD += 'Z ';
-                break;
-            }
-        }
-        
-        // Запоминаем команду для следующей итерации (для S/T)
-        lastCmd = upper;
-    }
-    
-    return { lines, curves, linesD: linesD.trim() };
 }
 
 
 }
  
 // fin vectorEditor
+function extractPathsFromSvg(element, currentTransform = '', currentStroke = null) {
+    if (!element || !element.children) return;
+
+    for (let child of element.children) {
+        const tagName = child.tagName.toLowerCase();
+
+        const elementTransform = child.getAttribute('transform') || '';
+        const combinedTransform = currentTransform +
+            (currentTransform && elementTransform ? ' ' : '') +
+            elementTransform;
+
+        const ownStroke = child.getAttribute('stroke');
+        const inheritedStroke = ownStroke || currentStroke;
+
+        if (tagName === 'path') {
+            const pathData = child.getAttribute('d');
+            if (pathData) {
+                svgPaths.paths.push({
+                    d: pathData,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
+        } else if (tagName === 'rect') {
+            const x = parseFloat(child.getAttribute('x') || 0);
+            const y = parseFloat(child.getAttribute('y') || 0);
+            const w = parseFloat(child.getAttribute('width'));
+            const h = parseFloat(child.getAttribute('height'));
+            if (w && h) {
+                svgPaths.paths.push({
+                    d: `M ${x} ${y} L ${x+w} ${y} L ${x+w} ${y+h} L ${x} ${y+h} Z`,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
+        } else if (tagName === 'line') {
+            const x1 = parseFloat(child.getAttribute('x1') || 0);
+            const y1 = parseFloat(child.getAttribute('y1') || 0);
+            const x2 = parseFloat(child.getAttribute('x2') || 0);
+            const y2 = parseFloat(child.getAttribute('y2') || 0);
+            svgPaths.paths.push({
+                d: `M ${x1} ${y1} L ${x2} ${y2}`,
+                transform: combinedTransform,
+                stroke: inheritedStroke
+            });
+        } else if (tagName === 'circle') {
+            const cx = parseFloat(child.getAttribute('cx') || 0);
+            const cy = parseFloat(child.getAttribute('cy') || 0);
+            const r = parseFloat(child.getAttribute('r') || 0);
+            if (r > 0) {
+                svgPaths.paths.push({
+                    d: `M ${cx-r} ${cy} A ${r} ${r} 0 1 0 ${cx+r} ${cy} A ${r} ${r} 0 1 0 ${cx-r} ${cy} Z`,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
+        } else if (tagName === 'polyline' || tagName === 'polygon') {
+            const pointsAttr = child.getAttribute('points') || '';
+            const pts = pointsAttr.split(/[\s,]+/).filter(s => s).map(parseFloat);
+            if (pts.length >= 4) {
+                let d = `M ${pts[0]} ${pts[1]}`;
+                for (let i = 2; i + 1 < pts.length; i += 2) {
+                    d += ` L ${pts[i]} ${pts[i+1]}`;
+                }
+                if (tagName === 'polygon') d += ' Z';
+                svgPaths.paths.push({
+                    d: d,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
+        } else if (tagName === 'g') {
+            extractPathsFromSvg(child, combinedTransform, inheritedStroke);
+        }
+    }
+}
+
+		function convertSvgPathsToVectorPaths() {
+			const paths = [];
+			
+			if (!svgPaths || !svgPaths.paths || svgPaths.paths.length === 0) {
+				console.warn('Нет SVG путей для конвертации');
+				return paths;
+			}
+				
+			for (let i = 0; i < svgPaths.paths.length; i++) {
+				const svgPath = svgPaths.paths[i];
+				
+				const pathData = parseSvgPath(svgPath.d);
+				
+				if (pathData && pathData.length > 0) {
+					for (const path of pathData) {
+						let transformedPath = path;
+						if (svgPath.transform) {
+							transformedPath = applyTransformationToPath(path, svgPath.transform);
+						}
+
+						const validPoints = [];
+						for (const point of transformedPath) {
+							if (typeof point.x === 'number' && !isNaN(point.x) &&
+								typeof point.y === 'number' && !isNaN(point.y)) {
+								validPoints.push({
+									x: point.x,
+									y: point.y
+								});
+							} else {
+								console.warn('🚨 Пропущена невалидная точка:', point);
+							}
+						}
+						
+						if (validPoints.length >= 2) {
+							paths.push(validPoints);
+
+						}
+					}
+				}
+			}
+			
+			return paths;
+		}
+
+function applyTransformationToPath(path, transform) {
+    if (!transform || transform === '') return path;
+    
+    const matrix = window.vectorEditor.parseTransformString(transform);
+    if (!matrix) return path;
+    
+    const { a, b, c, d, e, f } = matrix;
+    return path.map(point => ({
+        x: a * point.x + c * point.y + e,
+        y: b * point.x + d * point.y + f
+    }));
+}
+
+		function parseSvgPath(pathData) {
+			const paths = [];
+			if (!pathData) return paths;
+
+			try {
+				const normalized = pathData.replace(/([0-9.])-/g, '$1 -');
+				const commands = normalized
+					.split(/(?=[MmLlHhVvCcSsQqTtAaZz])/)
+					.filter(cmd => cmd.trim());
+
+				let currentPath = [];
+				let currentX = 0, currentY = 0;
+				let startX = 0, startY = 0;
+
+				let lastCubicCX = 0, lastCubicCY = 0;
+				let lastQuadCX = 0, lastQuadCY = 0;
+				let lastCurveType = 'none';
+
+				// Плотность дискретизации кривых — визуально неотличимо от оригинала
+				const CURVE_SEGMENTS = 50;
+
+				for (let cmd of commands) {
+					const command = cmd[0];
+					const relative = command === command.toLowerCase();
+					const cmdType = command.toUpperCase();
+					const args = cmd.slice(1).match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi)?.map(parseFloat) || [];
+
+					switch (cmdType) {
+						case 'M':
+							if (currentPath.length > 0) paths.push(currentPath);
+							currentPath = [];
+							if (args.length >= 2) {
+								currentX = relative ? currentX + args[0] : args[0];
+								currentY = relative ? currentY + args[1] : args[1];
+								startX = currentX;
+								startY = currentY;
+								currentPath.push({ x: currentX, y: currentY });
+								for (let i = 2; i + 1 < args.length; i += 2) {
+									currentX = relative ? currentX + args[i] : args[i];
+									currentY = relative ? currentY + args[i + 1] : args[i + 1];
+									currentPath.push({ x: currentX, y: currentY });
+								}
+							}
+							lastCurveType = 'none';
+							break;
+
+						case 'L':
+							for (let i = 0; i + 1 < args.length; i += 2) {
+								currentX = relative ? currentX + args[i] : args[i];
+								currentY = relative ? currentY + args[i + 1] : args[i + 1];
+								currentPath.push({ x: currentX, y: currentY });
+							}
+							lastCurveType = 'none';
+							break;
+
+						case 'H':
+							for (let i = 0; i < args.length; i++) {
+								currentX = relative ? currentX + args[i] : args[i];
+								currentPath.push({ x: currentX, y: currentY });
+							}
+							lastCurveType = 'none';
+							break;
+
+						case 'V':
+							for (let i = 0; i < args.length; i++) {
+								currentY = relative ? currentY + args[i] : args[i];
+								currentPath.push({ x: currentX, y: currentY });
+							}
+							lastCurveType = 'none';
+							break;
+
+						case 'C':
+							for (let i = 0; i + 5 < args.length; i += 6) {
+								const x1 = relative ? currentX + args[i]     : args[i];
+								const y1 = relative ? currentY + args[i + 1] : args[i + 1];
+								const x2 = relative ? currentX + args[i + 2] : args[i + 2];
+								const y2 = relative ? currentY + args[i + 3] : args[i + 3];
+								const x  = relative ? currentX + args[i + 4] : args[i + 4];
+								const y  = relative ? currentY + args[i + 5] : args[i + 5];
+
+								const pts = approximateCubicBezierSimple(
+									currentX, currentY, x1, y1, x2, y2, x, y, CURVE_SEGMENTS
+								);
+								for (let j = 1; j < pts.length; j++) currentPath.push(pts[j]);
+
+								currentX = x; currentY = y;
+								lastCubicCX = x2; lastCubicCY = y2;
+								lastCurveType = 'cubic';
+							}
+							break;
+
+						case 'S':
+							for (let i = 0; i + 3 < args.length; i += 4) {
+								const x2 = relative ? currentX + args[i]     : args[i];
+								const y2 = relative ? currentY + args[i + 1] : args[i + 1];
+								const x  = relative ? currentX + args[i + 2] : args[i + 2];
+								const y  = relative ? currentY + args[i + 3] : args[i + 3];
+
+								let x1, y1;
+								if (lastCurveType === 'cubic') {
+									x1 = 2 * currentX - lastCubicCX;
+									y1 = 2 * currentY - lastCubicCY;
+								} else {
+									x1 = currentX;
+									y1 = currentY;
+								}
+
+								const pts = approximateCubicBezierSimple(
+									currentX, currentY, x1, y1, x2, y2, x, y, CURVE_SEGMENTS
+								);
+								for (let j = 1; j < pts.length; j++) currentPath.push(pts[j]);
+
+								currentX = x; currentY = y;
+								lastCubicCX = x2; lastCubicCY = y2;
+								lastCurveType = 'cubic';
+							}
+							break;
+
+						case 'Q':
+							for (let i = 0; i + 3 < args.length; i += 4) {
+								const qx = relative ? currentX + args[i]     : args[i];
+								const qy = relative ? currentY + args[i + 1] : args[i + 1];
+								const x  = relative ? currentX + args[i + 2] : args[i + 2];
+								const y  = relative ? currentY + args[i + 3] : args[i + 3];
+
+								const pts = approximateQuadraticBezier(
+									currentX, currentY, qx, qy, x, y, CURVE_SEGMENTS
+								);
+								for (let j = 1; j < pts.length; j++) currentPath.push(pts[j]);
+
+								currentX = x; currentY = y;
+								lastQuadCX = qx; lastQuadCY = qy;
+								lastCurveType = 'quad';
+							}
+							break;
+
+						case 'T':
+							for (let i = 0; i + 1 < args.length; i += 2) {
+								const x = relative ? currentX + args[i]     : args[i];
+								const y = relative ? currentY + args[i + 1] : args[i + 1];
+
+								let qx, qy;
+								if (lastCurveType === 'quad') {
+									qx = 2 * currentX - lastQuadCX;
+									qy = 2 * currentY - lastQuadCY;
+								} else {
+									qx = currentX;
+									qy = currentY;
+								}
+
+								const pts = approximateQuadraticBezier(
+									currentX, currentY, qx, qy, x, y, CURVE_SEGMENTS
+								);
+								for (let j = 1; j < pts.length; j++) currentPath.push(pts[j]);
+
+								currentX = x; currentY = y;
+								lastQuadCX = qx; lastQuadCY = qy;
+								lastCurveType = 'quad';
+							}
+							break;
+
+						case 'A':
+							for (let i = 0; i + 6 < args.length; i += 7) {
+								const rx = Math.abs(args[i]);
+								const ry = Math.abs(args[i + 1]);
+								const largeArcFlag = args[i + 3];
+								const sweepFlag = args[i + 4];
+								const x = relative ? currentX + args[i + 5] : args[i + 5];
+								const y = relative ? currentY + args[i + 6] : args[i + 6];
+
+								const pts = approximateArcSimple(
+									currentX, currentY, x, y, rx, ry,
+									largeArcFlag, sweepFlag, CURVE_SEGMENTS
+								);
+								for (let j = 1; j < pts.length; j++) currentPath.push(pts[j]);
+
+								currentX = x; currentY = y;
+								lastCurveType = 'none';
+							}
+							break;
+
+						case 'Z':
+						case 'z':
+							if (currentPath.length > 0) {
+								currentPath.push({ x: startX, y: startY });
+								paths.push(currentPath);
+								currentPath = [];
+							}
+							currentX = startX;
+							currentY = startY;
+							lastCurveType = 'none';
+							break;
+
+						default:
+							break;
+					}
+				}
+
+				if (currentPath.length > 0) paths.push(currentPath);
+
+			} catch (error) {
+				console.warn('Ошибка парсинга SVG path:', error, pathData);
+			}
+
+			return paths;
+		}
+
+		function approximateQuadraticBezier(x1, y1, qx, qy, x2, y2, segments) {
+			const points = [{ x: x1, y: y1 }];
+			for (let i = 1; i <= segments; i++) {
+				const t = i / segments;
+				const u = 1 - t;
+				const x = u * u * x1 + 2 * u * t * qx + t * t * x2;
+				const y = u * u * y1 + 2 * u * t * qy + t * t * y2;
+				points.push({ x, y });
+			}
+			return points;
+		}
+
+		function approximateArcSimple(x1, y1, x2, y2, rx, ry, largeArcFlag, sweepFlag, segments) {
+			const points = [{x: x1, y: y1}];
+
+			const cosPhi = Math.cos(0); // xAxisRotation (упрощенно)
+			const sinPhi = Math.sin(0);
+
+			const rxAbs = Math.abs(rx);
+			const ryAbs = Math.abs(ry);
+
+			const x1p = cosPhi * (x1 - x2) / 2 + sinPhi * (y1 - y2) / 2;
+			const y1p = -sinPhi * (x1 - x2) / 2 + cosPhi * (y1 - y2) / 2;
+
+			const lambda = (x1p * x1p) / (rxAbs * rxAbs) + (y1p * y1p) / (ryAbs * ryAbs);
+			if (lambda > 1) {
+				rxAbs *= Math.sqrt(lambda);
+				ryAbs *= Math.sqrt(lambda);
+			}
+			
+			const sign = (largeArcFlag === sweepFlag) ? -1 : 1;
+			const factor = sign * Math.sqrt(
+				Math.max(0, 
+					(rxAbs * rxAbs * ryAbs * ryAbs - rxAbs * rxAbs * y1p * y1p - ryAbs * ryAbs * x1p * x1p) /
+					(rxAbs * rxAbs * y1p * y1p + ryAbs * ryAbs * x1p * x1p)
+				)
+			);
+			
+			const cxp = factor * (rxAbs * y1p) / ryAbs;
+			const cyp = factor * (-ryAbs * x1p) / rxAbs;
+			
+			const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+			const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+			
+			const vectorAngle = (ux, uy, vx, vy) => {
+				const dot = ux * vx + uy * vy;
+				const len = Math.sqrt(ux * ux + uy * uy) * Math.sqrt(vx * vx + vy * vy);
+				const angle = Math.acos(Math.max(-1, Math.min(1, dot / len)));
+				return ((ux * vy - uy * vx) < 0) ? -angle : angle;
+			};
+			
+			const startVectorX = (x1p - cxp) / rxAbs;
+			const startVectorY = (y1p - cyp) / ryAbs;
+			const endVectorX = (-x1p - cxp) / rxAbs;
+			const endVectorY = (-y1p - cyp) / ryAbs;
+			
+			let startAngle = vectorAngle(1, 0, startVectorX, startVectorY);
+			let deltaAngle = vectorAngle(startVectorX, startVectorY, endVectorX, endVectorY);
+			
+			if (sweepFlag === 0 && deltaAngle > 0) {
+				deltaAngle -= 2 * Math.PI;
+			} else if (sweepFlag === 1 && deltaAngle < 0) {
+				deltaAngle += 2 * Math.PI;
+			}
+			
+			if (largeArcFlag === 1 && Math.abs(deltaAngle) < Math.PI) {
+				deltaAngle += (deltaAngle < 0) ? 2 * Math.PI : -2 * Math.PI;
+			}
+
+			for (let i = 1; i <= segments; i++) {
+				const t = i / segments;
+				const angle = startAngle + deltaAngle * t;
+				
+				const pointX = cx + rxAbs * Math.cos(angle) * cosPhi - ryAbs * Math.sin(angle) * sinPhi;
+				const pointY = cy + rxAbs * Math.cos(angle) * sinPhi + ryAbs * Math.sin(angle) * cosPhi;
+				
+				points.push({x: pointX, y: pointY});
+			}
+			
+			return points;
+		}
+
+		function approximateCubicBezierSimple(x1, y1, cx1, cy1, cx2, cy2, x2, y2, segments) {
+			const points = [{x: x1, y: y1}];
+			
+			for (let i = 1; i <= segments; i++) {
+				const t = i / segments;
+				const u = 1 - t;
+				
+				const x = u*u*u*x1 + 3*u*u*t*cx1 + 3*u*t*t*cx2 + t*t*t*x2;
+				const y = u*u*u*y1 + 3*u*u*t*cy1 + 3*u*t*t*cy2 + t*t*t*y2;
+				
+				points.push({x, y});
+			}
+			
+			return points;
+		}
+
 // Класс для SVG элементов (рисунков)
 class SVGElement {
     constructor(id, svgContent, x, y, width = 50, height = 50, name = '') {
@@ -15422,7 +15151,8 @@ class SVGElement {
         this.sourceType = 'svg';
         this.originalWidth = width;
         this.originalHeight = height;
-        
+		this.scaleX = 1;
+		this.scaleY = 1;
         // Парсим SVG
         this.parseSVG(svgContent);
     }
@@ -15939,40 +15669,46 @@ async createPreviewImage() {
         return points;
     }
 
-    getBoundingBox() {
-        return {
-            x: this.x,
-            y: this.y,
-            width: this.width * this.scale,
-            height: this.height * this.scale
-        };
-    }
+getBoundingBox() {
+    const sx = (typeof this.scaleX === 'number') ? this.scaleX : (this.scale || 1);
+    const sy = (typeof this.scaleY === 'number') ? this.scaleY : (this.scale || 1);
+    return {
+        x: this.x,
+        y: this.y,
+        width: this.width * sx,
+        height: this.height * sy
+    };
+}
 
     getDisplayPaths() {
         return this.getGcodePaths();
     }
 
-    getGcodePaths() {
-        const gcodePaths = [];
-        const cos = Math.cos(this.rotation);
-        const sin = Math.sin(this.rotation);
-        
-        if (!this.vectorPaths || this.vectorPaths.length === 0) {
-            return gcodePaths;
-        }
-        
-        const centerX = this.x + this.width * this.scale / 2;
-        const centerY = this.y + this.height * this.scale / 2;
-        
-        for (const path of this.vectorPaths) {
-            const transformedPath = [];
-            
-            for (const point of path) {
-                const scaledX = point.x * this.scale;
-                const scaledY = point.y * this.scale;
-                
-                const worldX = this.x + scaledX;
-                const worldY = this.y + (this.height * this.scale - scaledY);
+	getGcodePaths() {
+		const gcodePaths = [];
+		const cos = Math.cos(this.rotation);
+		const sin = Math.sin(this.rotation);
+		
+		if (!this.vectorPaths || this.vectorPaths.length === 0) {
+			return gcodePaths;
+		}
+		
+		// Используем раздельные scaleX/scaleY, если есть
+		const sx = (typeof this.scaleX === 'number') ? this.scaleX : (this.scale || 1);
+		const sy = (typeof this.scaleY === 'number') ? this.scaleY : (this.scale || 1);
+		
+		const centerX = this.x + this.width * sx / 2;
+		const centerY = this.y + this.height * sy / 2;
+		
+		for (const path of this.vectorPaths) {
+			const transformedPath = [];
+			
+			for (const point of path) {
+				const scaledX = point.x * sx;
+				const scaledY = point.y * sy;
+				
+				const worldX = this.x + scaledX;
+				const worldY = this.y + (this.height * sy - scaledY);
                 
                 const rotatedX = (worldX - centerX) * cos - (worldY - centerY) * sin + centerX;
                 const rotatedY = (worldX - centerX) * sin + (worldY - centerY) * cos + centerY;
@@ -18055,13 +17791,10 @@ async function loadFiles(files) {
             );
             
             // Сэмплируем в vectorPaths (для превью/G-code)
-			 newSvg.vectorPaths = parsed.elements.map(elem => {
-				return ve.vectorElementToPoints(elem).map((p, i) => ({
-					x: p.x,
-					y: p.y,
-					move: i === 0
-				}));
-			}).filter(p => p.length >= 2);
+newSvg.vectorPaths = parsed.elements.map(elem => {
+    const pts = ve.parsePathToPoints(elem.attrs.d).points;  // M/L — грубый парсер КОРРЕКТЕН
+    return pts.map((p, i) => ({ x: p.x, y: p.y, move: i === 0 }));
+}).filter(p => p.length >= 2);
             
             newSvg.vectorElements = parsed.elements;
             newSvg.x = parsed.bbox.minX;
@@ -19030,8 +18763,95 @@ if (hideHandlesToggle) {
         window.vectorEditor.setHandlesVisible(!hidden);
     });
 }
+setupSizeInputs();
+setupVectorSizeInputs();
 	}
-		
+function setupVectorSizeInputs() {
+    const wEl = document.getElementById('vecElementWidth');
+    const hEl = document.getElementById('vecElementHeight');
+    const keepEl = document.getElementById('vecElementKeepAspect');
+    if (!wEl || !hEl || !keepEl) {
+        console.warn('[setupVectorSizeInputs] поля не найдены');
+        return;
+    }
+
+    function getCurrentRatio() {
+        if (!window.vectorEditor) return 1;
+        const ve = window.vectorEditor;
+        
+        // Безье-контур
+        if (ve.selectedBezierContour && ve.selectedBezierContour.fakePath) {
+            const bbox = ve.getElementBBox(ve.selectedBezierContour.fakePath);
+            if (bbox.width > 0.001 && bbox.height > 0.001) {
+                return bbox.height / bbox.width;
+            }
+        }
+        
+        // Обычный элемент
+        if (ve.selectedElement) {
+            const bbox = ve.getElementBBox(ve.selectedElement);
+            if (bbox.width > 0.001 && bbox.height > 0.001) {
+                return bbox.height / bbox.width;
+            }
+        }
+        
+        return 1;
+    }
+
+    wEl.addEventListener('input', () => {
+        if (!keepEl.checked) return;
+        const w = parseFloat(wEl.value);
+        if (isNaN(w) || w <= 0) return;
+        hEl.value = (w * getCurrentRatio()).toFixed(1);
+    });
+
+    hEl.addEventListener('input', () => {
+        if (!keepEl.checked) return;
+        const h = parseFloat(hEl.value);
+        if (isNaN(h) || h <= 0) return;
+        wEl.value = (h / getCurrentRatio()).toFixed(1);
+    });
+
+};
+
+function setupSizeInputs() {
+    const wEl = document.getElementById('elementWidth');
+    const hEl = document.getElementById('elementHeight');
+    const keepEl = document.getElementById('elementKeepAspect');
+    if (!wEl || !hEl || !keepEl) return;
+
+    function getCurrentRatio() {
+        // SVG
+        if (typeof isSVGSelected !== 'undefined' && isSVGSelected && selectedSVGIndex !== -1) {
+            const el = svgElements[selectedSVGIndex];
+            if (el && el.width > 0 && el.height > 0) {
+                return el.height / el.width;
+            }
+        }
+        // QR — квадрат
+        if (typeof isQRSelected !== 'undefined' && isQRSelected && selectedQRIndex !== -1) {
+            return 1;
+        }
+        // fallback
+        return 1;
+    }
+
+    wEl.addEventListener('input', () => {
+        if (!keepEl.checked) return;
+        const w = parseFloat(wEl.value);
+        if (isNaN(w) || w <= 0) return;
+        const ratio = getCurrentRatio();
+        hEl.value = (w * ratio).toFixed(1);
+    });
+
+    hEl.addEventListener('input', () => {
+        if (!keepEl.checked) return;
+        const h = parseFloat(hEl.value);
+        if (isNaN(h) || h <= 0) return;
+        const ratio = getCurrentRatio();
+        wEl.value = (h / ratio).toFixed(1);
+    });
+}
 function handleKeyDown(event) {
     // Если открыто окно ввода текста - не обрабатываем клавиши
     if (isAddingText) {
@@ -20465,7 +20285,11 @@ function updateElementProperties() {
     const elementFontLabel = document.querySelector('label[for="elementFont"]');
     const elementFontSelect = document.getElementById('elementFont');
     const fontSizeLabel = document.querySelector('label[for="elementFontSize"]');
-    
+	
+    const sizeContainer = document.getElementById('elementSizeContainer');
+	const widthInput = document.getElementById('elementWidth');
+	const heightInput = document.getElementById('elementHeight');
+	const keepAspectInput = document.getElementById('elementKeepAspect');
     if (isQRSelected && selectedQRIndex !== -1) {
         const element = qrElements[selectedQRIndex];
         elementXInput.value = element.x.toFixed(1);
@@ -20494,6 +20318,13 @@ function updateElementProperties() {
         maxWidthContainer.style.display = 'none';
 		const textSheetContainer = document.getElementById('textSheetContainer');
 		if (textSheetContainer) textSheetContainer.style.display = 'none';
+		
+		if (sizeContainer) sizeContainer.style.display = 'block';
+		const visibleW = element.size * element.scale;
+		const visibleH = element.size * element.scale;
+		if (widthInput) widthInput.value = visibleW.toFixed(1);
+		if (heightInput) heightInput.value = visibleH.toFixed(1);
+		if (keepAspectInput) keepAspectInput.checked = true;
         
     } else if (isSVGSelected && selectedSVGIndex !== -1) {
         qrSpecificProps.style.display = 'none';
@@ -20512,6 +20343,13 @@ function updateElementProperties() {
         maxWidthContainer.style.display = 'none';
 		const textSheetContainer = document.getElementById('textSheetContainer');
 		if (textSheetContainer) textSheetContainer.style.display = 'none';
+		
+		if (sizeContainer) sizeContainer.style.display = 'block';
+		const visibleW = element.width * element.scale;
+		const visibleH = element.height * element.scale;
+		if (widthInput) widthInput.value = visibleW.toFixed(1);
+		if (heightInput) heightInput.value = visibleH.toFixed(1);
+		if (keepAspectInput) keepAspectInput.checked = true;
         
     } else if (selectedElementIndex !== -1) {
         qrSpecificProps.style.display = 'none';
@@ -20535,38 +20373,38 @@ function updateElementProperties() {
         if (maxWidthInput) {
             maxWidthInput.value = element.maxWidth ? element.maxWidth.toFixed(0) : '';
         }
-const lsInput = document.getElementById('elementLineSpacing');
-const lsAutoInput = document.getElementById('elementLineSpacingAuto');
+		const lsInput = document.getElementById('elementLineSpacing');
+		const lsAutoInput = document.getElementById('elementLineSpacingAuto');
 
-if (lsInput) {
-    lsInput.value = element.lineSpacing.toFixed(1);
-    lsInput.disabled = element.lineSpacingAuto;   // блокируем при авто
-    lsInput.style.opacity = element.lineSpacingAuto ? '0.5' : '1';
-}
-if (lsAutoInput) {
-    lsAutoInput.checked = element.lineSpacingAuto;
-}
-const textSheetContainer = document.getElementById('textSheetContainer');
-if (textSheetContainer) textSheetContainer.style.display = 'block';
+		if (lsInput) {
+			lsInput.value = element.lineSpacing.toFixed(1);
+			lsInput.disabled = element.lineSpacingAuto;   // блокируем при авто
+			lsInput.style.opacity = element.lineSpacingAuto ? '0.5' : '1';
+		}
+		if (lsAutoInput) {
+			lsAutoInput.checked = element.lineSpacingAuto;
+		}
+		const textSheetContainer = document.getElementById('textSheetContainer');
+		if (textSheetContainer) textSheetContainer.style.display = 'block';
 
-const shInput = document.getElementById('elementSheetHeight');
-if (shInput) shInput.value = element.sheetHeight || 297;
+		const shInput = document.getElementById('elementSheetHeight');
+		if (shInput) shInput.value = element.sheetHeight || 297;
 
-const pgInput = document.getElementById('elementPage');
-if (pgInput) pgInput.value = (element.page || 0) + 1;
+		const pgInput = document.getElementById('elementPage');
+		if (pgInput) pgInput.value = (element.page || 0) + 1;
 
-const ptLabel = document.getElementById('elementFontSizePt');
-const FontSizein = document.getElementById('elementFontSize');
-if (ptLabel) {
-    const pt = (FontSizein.value / 0.3528).toFixed(1);
-    ptLabel.textContent = `≈ ${pt} pt`;
-}
-const pgInfo = document.getElementById('elementPageInfo');
-if (pgInfo) {
-    const range = element.getPageRange();
-    const totalPages = Math.max(1, Math.ceil(range.totalLines / range.linesPerPage));
-    pgInfo.textContent = `Строк: ${range.linesPerPage}, страниц: ${totalPages}`;
-}
+		const ptLabel = document.getElementById('elementFontSizePt');
+		const FontSizein = document.getElementById('elementFontSize');
+		if (ptLabel) {
+			const pt = (FontSizein.value / 0.3528).toFixed(1);
+			ptLabel.textContent = `≈ ${pt} pt`;
+		}
+		const pgInfo = document.getElementById('elementPageInfo');
+		if (pgInfo) {
+			const range = element.getPageRange();
+			const totalPages = Math.max(1, Math.ceil(range.totalLines / range.linesPerPage));
+			pgInfo.textContent = `Строк: ${range.linesPerPage}, страниц: ${totalPages}`;
+		}
         // Устанавливаем выбранный шрифт
         if (element.font && element.font.fontName) {
             for (let i = 0; i < elementFontSelect.options.length; i++) {
@@ -20576,7 +20414,15 @@ if (pgInfo) {
                 }
             }
         }
-    }
+		const bbox = element.getBoundingBox();
+		if (sizeContainer) sizeContainer.style.display = 'block';
+		if (widthInput) widthInput.value = bbox.width.toFixed(1);
+		if (heightInput) heightInput.value = bbox.height.toFixed(1);
+		if (keepAspectInput) keepAspectInput.checked = true;
+	}
+	else {
+		if (sizeContainer) sizeContainer.style.display = 'none';
+	}
 }
 
 function convertSvgElementToVector(index) {
@@ -20810,135 +20656,185 @@ async function updateSelectedElement() {
 
     showLoading(true);
     try {
-        // Обработка QR кода - ТОЛЬКО позиция/размер/поворот
-		if (isQRSelected && selectedQRIndex !== -1) {
-			const element = qrElements[selectedQRIndex];
-			const newX = parseFloat(elementXInput.value);
-			const newY = parseFloat(elementYInput.value);
-			const newSize = parseFloat(elementFontSizeInput.value);
-			const newRotation = parseFloat(elementRotationInput.value) * Math.PI / 180;
-			const newHatchStep = parseFloat(document.getElementById('elementQRHatch').value);
-			
-			// Меняем геометрию
-			element.x = newX;
-			element.y = newY;
-			element.scale = newSize / element.size;
-			element.rotation = newRotation;
-			
-			// Применяем новый шаг штриховки и перегенерируем QR-код
-			if (Math.abs(element.hatchStep - newHatchStep) > 0.01) {
-				element.hatchStep = newHatchStep;
-				// Перегенерируем QR-код с новым шагом штриховки
-				const originalText = element.originalText || element.text;
-				const type = element.type || 'text';
-				
-				// Создаём новый QR элемент с обновлённым шагом штриховки
-				const newQR = new QRElement(
-					element.id,
-					element.text, // используем текущий текст (уже отформатированный)
-					element.x,
-					element.y,
-					element.size,
-					type,
-					newHatchStep
-				);
-				
-				// Копируем все свойства
-				newQR.originalText = originalText;
-				newQR.rotation = element.rotation;
-				newQR.scale = element.scale;
-				
-				// Заменяем старый элемент новым
-				qrElements[selectedQRIndex] = newQR;
-			}
-			
-			drawScene();
-			updateStatus('Свойства QR-кода обновлены', 'success');
-		}
-        
-        // Обработка SVG элемента
-        else if (isSVGSelected && selectedSVGIndex !== -1) {
-            const element = svgElements[selectedSVGIndex];
+        // ─── Чтение полей ───
+        const widthInputEl  = document.getElementById('elementWidth');
+        const heightInputEl = document.getElementById('elementHeight');
+        const keepAspectEl  = document.getElementById('elementKeepAspect');
+        const legacySizeInput = document.getElementById('elementFontSize');
+
+        const fieldW = widthInputEl  && widthInputEl.value  !== '' ? parseFloat(widthInputEl.value)  : null;
+        const fieldH = heightInputEl && heightInputEl.value !== '' ? parseFloat(heightInputEl.value) : null;
+        const legacySize = legacySizeInput && legacySizeInput.value !== ''
+            ? parseFloat(legacySizeInput.value) : null;
+
+        const keepAspect = keepAspectEl ? keepAspectEl.checked : true;
+
+        // ═══════════════════════════════════════════════════════════
+        // QR-КОД (всегда квадрат)
+        // ═══════════════════════════════════════════════════════════
+        if (isQRSelected && selectedQRIndex !== -1) {
+            const element = qrElements[selectedQRIndex];
+            if (!element) return;
+
             const newX = parseFloat(elementXInput.value);
             const newY = parseFloat(elementYInput.value);
-            const newWidth = parseFloat(elementFontSizeInput.value);
             const newRotation = parseFloat(elementRotationInput.value) * Math.PI / 180;
+            const hatchEl = document.getElementById('elementQRHatch');
+            const newHatchStep = hatchEl ? parseFloat(hatchEl.value) : (element.hatchStep || 0.8);
 
-            element.x = newX;
-            element.y = newY;
-            element.scale = newWidth / element.width;
-            element.rotation = newRotation;
+            if (!isNaN(newX)) element.x = newX;
+            if (!isNaN(newY)) element.y = newY;
+            if (!isNaN(newRotation)) element.rotation = newRotation;
+
+            // QR: размер — одно значение (квадрат). Берём из ширины, иначе из высоты, иначе legacy.
+            let targetSize = null;
+            if (fieldW !== null && fieldW > 0.1) targetSize = fieldW;
+            else if (fieldH !== null && fieldH > 0.1) targetSize = fieldH;
+            else if (legacySize !== null && legacySize > 0.1) targetSize = legacySize;
+
+            if (targetSize !== null) {
+                const baseSize = element.size > 0 ? element.size : 50;
+                element.scale = targetSize / baseSize;
+            }
+
+            // Штриховка
+            const oldHatch = element.hatchStep || 0.8;
+            if (Math.abs(oldHatch - newHatchStep) > 0.01) {
+                element.hatchStep = newHatchStep;
+                const originalText = element.originalText || element.text;
+                const type = element.type || 'text';
+
+                const newQR = new QRElement(
+                    element.id, element.text, element.x, element.y,
+                    element.size, type, newHatchStep
+                );
+                newQR.originalText = originalText;
+                newQR.rotation = element.rotation;
+                newQR.scale = element.scale;
+                qrElements[selectedQRIndex] = newQR;
+            }
 
             drawScene();
-            updateStatus('Свойства SVG обновлены', 'success');
-            
-        } 
-        
-        // Обработка текстового элемента
-else if (selectedElementIndex !== -1) {
-    const element = textElements[selectedElementIndex];
-    const newX = parseFloat(elementXInput.value);
-    const newY = parseFloat(elementYInput.value);
-    const newFontSize = parseFloat(elementFontSizeInput.value);
-    const newRotation = parseFloat(elementRotationInput.value) * Math.PI / 180;
-    const newFontPath = elementFontSelect.value;
-    
-    // ─── Чтение всех полей ───
-    const newMaxWidth = parseFloat(document.getElementById('elementMaxWidth')?.value) || null;
-    const newSheetHeight = parseFloat(document.getElementById('elementSheetHeight')?.value) || 297;
-const newPageInput = parseInt(document.getElementById('elementPage')?.value) || 1;
-const newPage = Math.max(0, newPageInput - 1);
-const newLineSpacingAuto = document.getElementById('elementLineSpacingAuto')?.checked ?? element.lineSpacingAuto;
-const newLineSpacing = parseFloat(document.getElementById('elementLineSpacing')?.value) || element.lineSpacing;
-const newAlign = document.getElementById('elementAlign')?.value || element.align || 'left';    
+            updateStatus('Свойства QR-кода обновлены', 'success');
+        }
 
+        // ═══════════════════════════════════════════════════════════
+        // SVG-ЭЛЕМЕНТ
+        // ═══════════════════════════════════════════════════════════
+		else if (isSVGSelected && selectedSVGIndex !== -1) {
+			const element = svgElements[selectedSVGIndex];
+			if (!element) return;
 
-    // ─── Проверка изменений ───
-    const selectedFont = newFontPath ? fonts.find(f => f.path === newFontPath) : null;
-    const fontChanged = (selectedFont && selectedFont.instance !== element.font);
-    const sizeChanged = (newFontSize !== element.fontSize);
-    const widthChanged = (newMaxWidth !== element.maxWidth);
-    const pageChanged = (newPage !== element.page);
-    const sheetChanged = (newSheetHeight !== element.sheetHeight);
-    const lineSpacingChanged = (newLineSpacing !== element.lineSpacing);
-	const alignChanged = (newAlign !== element.align);
-	
-    // ─── Применение ───
-    if (fontChanged) element.font = selectedFont.instance;
-    element.fontSize = newFontSize;
-    element.maxWidth = newMaxWidth;
-    element.page = newPage;
-    element.sheetHeight = newSheetHeight;
-    element.lineSpacing = newLineSpacing;
-    element.x = newX;
-    element.y = newY;
-    element.rotation = newRotation;
-	element.align = newAlign;
-element.lineSpacingAuto = newLineSpacingAuto;
-if (newLineSpacingAuto) {
-    element.lineSpacing = newFontSize * 1.2;
-} else {
-    element.lineSpacing = newLineSpacing;
-}
+			const newX = parseFloat(elementXInput.value);
+			const newY = parseFloat(elementYInput.value);
+			const newRotation = parseFloat(elementRotationInput.value) * Math.PI / 180;
 
-    // ─── Перегенерация (если что-то изменилось) ───
-if (fontChanged || sizeChanged || widthChanged || pageChanged || sheetChanged || lineSpacingChanged || alignChanged) {
-    await element.generatePathsForPage();
-}
-    
-    // ─── Обновить подсказку "≈ N pt" ───
-    const ptLabel = document.getElementById('elementFontSizePt');
-    if (ptLabel) {
-        const pt = (element.fontSize / 0.3528).toFixed(1);
-        ptLabel.textContent = `≈ ${pt} pt`;
-    }
-const lsInput = document.getElementById('elementLineSpacing');
-if (lsInput) {
-    lsInput.value = element.lineSpacing.toFixed(1);
-}
-    drawScene();
-    updateStatus('Свойства элемента обновлены', 'success');
-}
+			if (!isNaN(newX)) element.x = newX;
+			if (!isNaN(newY)) element.y = newY;
+			if (!isNaN(newRotation)) element.rotation = newRotation;
+
+			const baseW = element.width  > 0 ? element.width  : 1;
+			const baseH = element.height > 0 ? element.height : 1;
+			const hasSeparate = (typeof element.scaleX === 'number' && typeof element.scaleY === 'number');
+
+			// ТЕКУЩИЕ видимые размеры (для fallback, если поле пустое)
+			const curSX = hasSeparate ? element.scaleX : (element.scale || 1);
+			const curSY = hasSeparate ? element.scaleY : (element.scale || 1);
+			const curW = curSX * baseW;
+			const curH = curSY * baseH;
+
+			// БЕРЁМ ЗНАЧЕНИЯ ИЗ ИНПУТОВ КАК ЕСТЬ
+			// Поля уже правильные (input-обработчики их согласовали с keepAspect)
+			let finalW = (fieldW !== null && fieldW > 0.1) ? fieldW : curW;
+			let finalH = (fieldH !== null && fieldH > 0.1) ? fieldH : curH;
+
+			// Применяем
+			if (hasSeparate) {
+				element.scaleX = finalW / baseW;
+				element.scaleY = finalH / baseH;
+				element.scale = Math.max(element.scaleX, element.scaleY);
+			} else {
+				element.scale = finalW / baseW;
+				// и запоминаем отдельные, чтобы дальше не терять
+				element.scaleX = finalW / baseW;
+				element.scaleY = finalH / baseH;
+			}
+
+			drawScene();
+			updateStatus('Свойства SVG обновлены', 'success');
+		}
+
+        // ═══════════════════════════════════════════════════════════
+        // ТЕКСТ
+        // ═══════════════════════════════════════════════════════════
+        else if (selectedElementIndex !== -1) {
+            const element = textElements[selectedElementIndex];
+            if (!element) return;
+
+            const newX = parseFloat(elementXInput.value);
+            const newY = parseFloat(elementYInput.value);
+            const newRotation = parseFloat(elementRotationInput.value) * Math.PI / 180;
+
+            const newFontSize = legacySize !== null
+                ? legacySize
+                : parseFloat(elementFontSizeInput.value);
+
+            const newFontPath = elementFontSelect.value;
+
+            const maxWEl = document.getElementById('elementMaxWidth');
+            const shEl   = document.getElementById('elementSheetHeight');
+            const pgEl   = document.getElementById('elementPage');
+            const lsAutoEl = document.getElementById('elementLineSpacingAuto');
+            const lsEl     = document.getElementById('elementLineSpacing');
+            const alignEl  = document.getElementById('elementAlign');
+
+            const newMaxWidth = maxWEl && maxWEl.value !== '' ? parseFloat(maxWEl.value) : null;
+            const newSheetHeight = shEl && shEl.value !== '' ? parseFloat(shEl.value) : 297;
+            const newPageInput = pgEl ? parseInt(pgEl.value) : 1;
+            const newPage = Math.max(0, (isNaN(newPageInput) ? 1 : newPageInput) - 1);
+            const newLineSpacingAuto = lsAutoEl ? lsAutoEl.checked : element.lineSpacingAuto;
+            const newLineSpacing = lsEl && lsEl.value !== '' ? parseFloat(lsEl.value) : element.lineSpacing;
+            const newAlign = alignEl ? alignEl.value : (element.align || 'left');
+
+            const selectedFont = newFontPath ? fonts.find(f => f.path === newFontPath) : null;
+            const fontChanged = !!(selectedFont && selectedFont.instance !== element.font);
+            const sizeChanged = !isNaN(newFontSize) && newFontSize !== element.fontSize;
+            const widthChanged = (newMaxWidth !== element.maxWidth);
+            const pageChanged = (newPage !== element.page);
+            const sheetChanged = (newSheetHeight !== element.sheetHeight);
+            const lineSpacingChanged = (newLineSpacing !== element.lineSpacing);
+            const alignChanged = (newAlign !== element.align);
+
+            if (fontChanged) element.font = selectedFont.instance;
+            if (!isNaN(newFontSize) && newFontSize > 0) element.fontSize = newFontSize;
+            element.maxWidth = newMaxWidth;
+            element.page = newPage;
+            element.sheetHeight = newSheetHeight;
+            if (!isNaN(newX)) element.x = newX;
+            if (!isNaN(newY)) element.y = newY;
+            if (!isNaN(newRotation)) element.rotation = newRotation;
+            element.align = newAlign;
+            element.lineSpacingAuto = newLineSpacingAuto;
+            if (newLineSpacingAuto) {
+                element.lineSpacing = element.fontSize * 1.2;
+            } else {
+                element.lineSpacing = newLineSpacing;
+            }
+
+            if (fontChanged || sizeChanged || widthChanged || pageChanged || sheetChanged || lineSpacingChanged || alignChanged) {
+                await element.generatePathsForPage();
+            }
+
+            const ptLabel = document.getElementById('elementFontSizePt');
+            if (ptLabel) {
+                const pt = (element.fontSize / 0.3528).toFixed(1);
+                ptLabel.textContent = `≈ ${pt} pt`;
+            }
+            if (lsEl) lsEl.value = element.lineSpacing.toFixed(1);
+
+            drawScene();
+            updateStatus('Свойства элемента обновлены', 'success');
+        }
 
     } catch (error) {
         console.error('Ошибка обновления элемента:', error);
@@ -20946,9 +20842,12 @@ if (lsInput) {
     } finally {
         showLoading(false);
     }
-	immediateCalculateEstimatedTime();
+
+    if (typeof immediateCalculateEstimatedTime === 'function') {
+        immediateCalculateEstimatedTime();
+    }
 }
-      
+
 function deleteSelectedElement() {
     // Сначала проверяем QR элементы
     if (isQRSelected && selectedQRIndex !== -1 && selectedQRIndex < qrElements.length) {
