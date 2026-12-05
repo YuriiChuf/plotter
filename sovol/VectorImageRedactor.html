@@ -687,6 +687,16 @@ button:hover {
 	height: 35px;
     justify-content: center;
 }
+.mode-sel_group {
+	display: flex;
+	gap: 6px;
+
+}
+.mode-sel_group button {
+	background: #555;
+	font-size: x-small;
+}
+
 /* Переключатель режимов */
 .mode-switcher {
     display: flex;
@@ -864,18 +874,18 @@ input[type="range"] {
 }
 
 .bg-slider-row label {
-    flex: 0 0 auto;          /* label не растягивается */
+    flex: 0 0 auto; 
     font-weight: normal;
     font-size: 13px;
     color: #ccc;
-    white-space: nowrap;     /* не переносить текст */
+    white-space: nowrap; 
     margin: 0;
-    min-width: 110px;        /* выравнивание по ширине */
+    min-width: 110px; 
 }
 
 .bg-slider-row input[type="range"] {
-    flex: 1 1 auto;          /* слайдер занимает оставшееся место */
-    width: auto;             /* отменяем width: 100% из глобального CSS */
+    flex: 1 1 auto;
+    width: auto;
     margin: 0;
     min-width: 60px;
 }
@@ -1061,7 +1071,10 @@ input[type="range"] {
             </div>
         </div>
     </div>
-    
+<div id = "sel_group" class = "mode-sel_group">
+<button id="groupBtn" >🔗 Сгруппировать</button>
+<button id="ungroupBtn">✂️ Разгруппировать</button>
+</div>
     <div class="control-group">
         <h3>Настройки рисования</h3>
         <div class="content" >
@@ -1553,7 +1566,14 @@ constructor() {
         continueVector: true
     };
 	this.selectedElement = null; 
-	this.isResizing = false;
+	this.multiSelection = [];
+	this.isDraggingMulti = false;
+	this.multiDragStartX = 0;
+	this.multiDragStartY = 0;
+	this.multiDragSnapshot = null;
+	this.selectionRect = null;
+	this.isDrawingRect = false;
+	this.sResizing = false;
 	this.isRotating = false;
 	this.selectedBezierContour = null;   // { vectors: [...], fakePath: <path> } — для безье-контура
 	this.selectionAngle = 0;
@@ -1931,7 +1951,13 @@ init() {
     
     // Параметры инструментов
     this.setupToolSettings();
-    
+	
+const groupBtn = document.getElementById('groupBtn');
+if (groupBtn) groupBtn.onclick = () => this.groupSelection();
+
+const ungroupBtn = document.getElementById('ungroupBtn');
+if (ungroupBtn) ungroupBtn.onclick = () => this.ungroupSelection();
+
     // Undo/Redo
     document.getElementById('undoBtn').onclick = () => this.simpleUndo();
     document.getElementById('redoBtn').onclick = () => this.simpleRedo();
@@ -2763,14 +2789,34 @@ stopPanning() {
 }
 // Получение центра фигуры в глобальных координатах
 getElementCenter(element) {
+    const tag = element.tagName ? element.tagName.toLowerCase() : '';
     const transform = element.getAttribute('transform') || '';
-    const rotateMatch = transform.match(/rotate\([^,]+,([^,]+),([^)]+)\)/);
-    if (rotateMatch) {
-        return { x: parseFloat(rotateMatch[1]), y: parseFloat(rotateMatch[2]) };
+
+    let tx = 0, ty = 0;
+    const tMatch = transform.match(/translate\(([^)]+)\)/);
+    if (tMatch) {
+        const v = tMatch[1].split(/[\s,]+/).map(parseFloat);
+        tx = v[0] || 0; ty = v[1] || 0;
     }
-    // Иначе из bbox
+
+    if (tag === 'g') {
+        const raw = this.getElementRawBBox(element);
+        return {
+            x: raw.x + raw.width / 2 + tx,
+            y: raw.y + raw.height / 2 + ty
+        };
+    }
+
+    // Для остальных — если есть rotate(...), берём cx/cy + translate
+    const rMatch = transform.match(/rotate\(([^,]+),\s*([^,]+),\s*([^)]+)\)/);
+    if (rMatch) {
+        return {
+            x: parseFloat(rMatch[2]) + tx,
+            y: parseFloat(rMatch[3]) + ty
+        };
+    }
     const bbox = this.getElementBBox(element);
-    return { x: bbox.x + bbox.width/2, y: bbox.y + bbox.height/2 };
+    return { x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2 };
 }
 
 // Получение угла поворота фигуры (в радианах)
@@ -2802,22 +2848,134 @@ getElementRotation(element) {
 
 // Установка угла поворота фигуры
 setElementRotation(element, angleDegrees, cx, cy) {
+    const tag = element.tagName ? element.tagName.toLowerCase() : '';
     let transform = element.getAttribute('transform') || '';
-    
-    // Удаляем старый rotate
-    transform = transform.replace(/rotate\([^)]+\)/g, '').trim();
-    
-    // Добавляем новый rotate (всегда с центром)
-    const newRotate = `rotate(${angleDegrees}, ${cx}, ${cy})`;
-    
-    element.setAttribute('transform', transform ? `${transform} ${newRotate}` : newRotate);
+
+    // Сохраняем translate
+    let tx = 0, ty = 0;
+    const tMatch = transform.match(/translate\(([^)]+)\)/);
+    if (tMatch) {
+        const v = tMatch[1].split(/[\s,]+/).map(parseFloat);
+        tx = v[0] || 0; ty = v[1] || 0;
+    }
+
+    // Удаляем старый translate и rotate
+    let rest = transform
+        .replace(/translate\([^)]+\)/g, '')
+        .replace(/rotate\([^)]+\)/g, '')
+        .trim();
+
+    if (tag === 'g') {
+        // Центр вращения — в локальной системе <g> (raw bbox center)
+        const raw = this.getElementRawBBox(element);
+        const gcx = raw.x + raw.width / 2;
+        const gcy = raw.y + raw.height / 2;
+
+        const parts = [];
+        if (tx !== 0 || ty !== 0) parts.push(`translate(${tx}, ${ty})`);
+        if (rest) parts.push(rest);
+        if (Math.abs(angleDegrees) > 1e-9) {
+            parts.push(`rotate(${angleDegrees}, ${gcx}, ${gcy})`);
+        }
+        element.setAttribute('transform', parts.join(' ') || '');
+        return;
+    }
+
+    // Для остальных
+    const parts = [];
+    if (tx !== 0 || ty !== 0) parts.push(`translate(${tx}, ${ty})`);
+    if (rest) parts.push(rest);
+    if (Math.abs(angleDegrees) > 1e-9) {
+        parts.push(`rotate(${angleDegrees}, ${cx}, ${cy})`);
+    }
+    element.setAttribute('transform', parts.join(' ') || '');
+}
+
+getBezierContourBBox(vectors) {
+    if (!vectors || vectors.length === 0) return null;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+    const updatePoint = (p) => {
+        if (!p) return;
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+    };
+
+    // Учитываем все точки, control и экстремумы кубических кривых
+    for (const v of vectors) {
+        const from = this.state.bezierPoints[v.from];
+        const to = this.state.bezierPoints[v.to];
+        if (!from || !to) continue;
+
+        updatePoint(from);
+        updatePoint(to);
+        updatePoint(v.control1);
+        updatePoint(v.control2);
+
+        // Экстремумы кубической Безье
+        // Берём t, где dx/dt = 0 или dy/dt = 0
+        const ex1 = 3 * (v.control1.x - from.x);
+        const ex2 = 3 * (v.control2.x - v.control1.x);
+        const ex3 = 3 * (to.x - v.control2.x);
+        // dx/dt = ex1*(1-t)^2 + 2*ex2*(1-t)*t + ex3*t^2 = 0
+        // (то же для y)
+        this._findBezierExtrema(from.x, v.control1.x, v.control2.x, to.x, (t) => {
+            const p = this.evaluateCubicBezier(
+                from.x, from.y,
+                v.control1.x, v.control1.y,
+                v.control2.x, v.control2.y,
+                to.x, to.y, t
+            );
+            updatePoint(p);
+        });
+        this._findBezierExtrema(from.y, v.control1.y, v.control2.y, to.y, (t) => {
+            const p = this.evaluateCubicBezier(
+                from.x, from.y,
+                v.control1.x, v.control1.y,
+                v.control2.x, v.control2.y,
+                to.x, to.y, t
+            );
+            updatePoint(p);
+        });
+    }
+
+    if (!isFinite(minX)) return null;
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+_findBezierExtrema(p0, c1, c2, p3, callback) {
+    // dx/dt = 3*(c1-p0)*(1-t)^2 + 6*(c2-c1)*(1-t)*t + 3*(p3-c2)*t^2
+    // = 0 → квадратное уравнение a*t^2 + b*t + c = 0
+    const a = -3*p0 + 9*c1 - 9*c2 + 3*p3;
+    const b = 6*p0 - 12*c1 + 6*c2;
+    const c = -3*p0 + 3*c1;
+
+    // a*t^2 + b*t + c = 0
+    if (Math.abs(a) < 1e-9) {
+        // Линейное: b*t + c = 0
+        if (Math.abs(b) > 1e-9) {
+            const t = -c / b;
+            if (t > 0 && t < 1) callback(t);
+        }
+        return;
+    }
+    const disc = b*b - 4*a*c;
+    if (disc < 0) return;
+    const sq = Math.sqrt(disc);
+    const t1 = (-b + sq) / (2*a);
+    const t2 = (-b - sq) / (2*a);
+    if (t1 > 0 && t1 < 1) callback(t1);
+    if (t2 > 0 && t2 < 1) callback(t2);
 }
 
 // Получение bounding box фигуры БЕЗ учёта поворота
-getElementBBox(element) {
+getElementRawBBox(element) {
     const tag = element.tagName.toLowerCase();
     let bbox = { x: 0, y: 0, width: 0, height: 0 };
-    
+
     if (tag === 'circle') {
         const cx = parseFloat(element.getAttribute('cx')) || 0;
         const cy = parseFloat(element.getAttribute('cy')) || 0;
@@ -2848,16 +3006,49 @@ getElementBBox(element) {
         bbox.y = parseFloat(element.getAttribute('y')) || 0;
         bbox.width = parseFloat(element.getAttribute('width')) || 0;
         bbox.height = parseFloat(element.getAttribute('height')) || 0;
-    } else if (tag === 'path') {
+    } else if (tag === 'g') {
         try {
-            // getBBox() возвращает bbox БЕЗ учёта transform
             const rawBBox = element.getBBox();
             bbox = { x: rawBBox.x, y: rawBBox.y, width: rawBBox.width, height: rawBBox.height };
-        } catch(e) {
+        } catch (e) {
+            bbox = { x: 0, y: 0, width: 100, height: 100 };
+        }
+    } else if (tag === 'path') {
+        try {
+            const rawBBox = element.getBBox();
+            bbox = { x: rawBBox.x, y: rawBBox.y, width: rawBBox.width, height: rawBBox.height };
+        } catch (e) {
             bbox = { x: 0, y: 0, width: 100, height: 100 };
         }
     }
-    
+
+    return bbox;
+}
+
+getElementBBox(element) {
+    const bbox = this.getElementRawBBox(element);
+
+    const transform = element.getAttribute('transform') || '';
+    if (transform) {
+        const m = this.parseTransformString(transform);
+        if (m && !this.isIdentityMatrix(m)) {
+            const corners = [
+                this.applyMatrixToPoint(m, bbox.x, bbox.y),
+                this.applyMatrixToPoint(m, bbox.x + bbox.width, bbox.y),
+                this.applyMatrixToPoint(m, bbox.x + bbox.width, bbox.y + bbox.height),
+                this.applyMatrixToPoint(m, bbox.x, bbox.y + bbox.height)
+            ];
+            const xs = corners.map(p => p.x);
+            const ys = corners.map(p => p.y);
+            return {
+                x: Math.min(...xs),
+                y: Math.min(...ys),
+                width: Math.max(...xs) - Math.min(...xs),
+                height: Math.max(...ys) - Math.min(...ys)
+            };
+        }
+    }
+
     return bbox;
 }
 
@@ -2888,6 +3079,285 @@ selectElement(element) {
 		this.updateVectorPropertiesPanel();
     }
 }
+
+groupSelection() {
+    if (!this.multiSelection || this.multiSelection.length < 2) {
+        if (typeof updateStatus === 'function') {
+            updateStatus('Нужно выделить минимум 2 элемента', 'warning');
+        }
+        return;
+    }
+
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('class', 'vector-group');
+    g.setAttribute('id', 'group_' + Date.now() + '_' + Math.floor(Math.random() * 1000));
+
+    const domEls = [];
+    for (const item of this.multiSelection) {
+        if (item.kind === 'primitive') {
+            domEls.push(item.el);
+        } else if (item.kind === 'bezier' && item.vectors) {
+            for (const v of item.vectors) {
+                if (v.path) domEls.push(v.path);
+            }
+        }
+    }
+
+    if (domEls.length === 0) return;
+
+    // Вставляем <g> перед первым ребёнком (z-order сохраняется)
+    const first = domEls[0];
+    const parent = first.parentNode || this.vectorLayer;
+    parent.insertBefore(g, first);
+
+    // Переносим детей в <g>
+    for (const el of domEls) {
+        g.appendChild(el);
+    }
+
+    // Снимаем multiSelection
+    this.clearMultiSelection();
+
+    // Выделяем <g>
+    this.selectElement(g);
+
+    // Снимок
+    this.saveSnapshot();
+
+    if (typeof updateStatus === 'function') {
+        updateStatus(`Сгруппировано: ${domEls.length} элементов`, 'success');
+    }
+}
+
+ungroupSelection() {
+    const el = this.selectedElement;
+    if (!el || el.tagName.toLowerCase() !== 'g' || !el.classList.contains('vector-group')) {
+        if (typeof updateStatus === 'function') updateStatus('Не выбрана группа', 'warning');
+        return;
+    }
+
+    const parent = el.parentNode;
+    const children = Array.from(el.children);
+
+    for (const child of children) {
+        const matrix = this._getFullTransformMatrix(child);
+
+        // ─── Безье: запекаем в точки, transform снимаем ───
+        if (child.classList && child.classList.contains('bezier-vector')) {
+            const vector = this.state.bezierVectors.find(v => v.path === child);
+            if (vector) this._bakeMatrixToBezier(vector, matrix);
+            child.removeAttribute('transform');
+            parent.insertBefore(child, el);
+            continue;
+        }
+
+        const tag = child.tagName.toLowerCase();
+
+        // ─── rect / circle / ellipse: запекаем в геометрию + rotate с новым центром ───
+        if (tag === 'rect' || tag === 'circle' || tag === 'ellipse') {
+            const result = this._bakeMatrixToShape(child, matrix);
+            if (result) {
+                // result — либо тот же элемент (обновлён), либо заменён (не бывает)
+                parent.insertBefore(child, el);
+                continue;
+            }
+            // не удалось — падаем в matrix
+        }
+
+        // ─── line / path / прочее: matrix(...) ───
+        child.setAttribute('transform',
+            `matrix(${matrix.a}, ${matrix.b}, ${matrix.c}, ${matrix.d}, ${matrix.e}, ${matrix.f})`);
+        parent.insertBefore(child, el);
+    }
+
+    el.remove();
+    this.clearSelection();
+    this.saveSnapshot();
+    if (typeof updateStatus === 'function') updateStatus(`Разгруппировано: ${children.length}`, 'success');
+}
+
+_getFullTransformMatrix(element) {
+    const chain = [];
+    let node = element;
+    while (node && node !== this.vectorLayer && node.nodeType === 1) {
+        chain.unshift(node);
+        node = node.parentNode;
+    }
+    let result = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    for (const el of chain) {
+        const t = el.getAttribute && el.getAttribute('transform');
+        if (!t) continue;
+        const m = this.parseTransformString(t);
+        if (!m) continue;
+        result = this._mulMatrices(result, m);
+    }
+    return result;
+}
+
+_mulMatrices(m1, m2) {
+    return {
+        a: m1.a * m2.a + m1.c * m2.b,
+        b: m1.b * m2.a + m1.d * m2.b,
+        c: m1.a * m2.c + m1.c * m2.d,
+        d: m1.b * m2.c + m1.d * m2.d,
+        e: m1.a * m2.e + m1.c * m2.f + m1.e,
+        f: m1.b * m2.e + m1.d * m2.f + m1.f
+    };
+}
+
+// Разложить матрицу на translate / rotate / scale
+// (skew не поддерживаем — у нас его нет в пользовательских операциях)
+_decomposeMatrix(m) {
+    // translate
+    const tx = m.e;
+    const ty = m.f;
+
+    // scale + rotate
+    const sx = Math.sqrt(m.a * m.a + m.b * m.b);
+    const det = m.a * m.d - m.b * m.c;
+    let sy;
+    if (sx > 1e-9) {
+        sy = det / sx;
+    } else {
+        sy = Math.sqrt(m.c * m.c + m.d * m.d);
+    }
+
+    // rotation (если scale положительный)
+    let angle = 0;
+    if (sx > 1e-9) {
+        angle = Math.atan2(m.b, m.a);   // радианы
+    }
+
+    // Проверка на skew (если есть — раскладка некорректна)
+    // a*c + b*d ≈ 0 → нет skew
+    const skewCheck = Math.abs(m.a * m.c + m.b * m.d);
+    const hasSkew = skewCheck > 1e-6;
+
+    return { tx, ty, sx, sy, angle, hasSkew, det };
+}
+
+// Запечь матрицу в rect/circle/ellipse: пересчитать атрибуты + rotate с новым центром.
+// Возвращает true, если удалось.
+_bakeMatrixToShape(element, matrix) {
+    const tag = element.tagName.toLowerCase();
+
+    const d = this._decomposeMatrix(matrix);
+    if (d.hasSkew) return false;   // со skew — не рисуемся, пусть будет matrix
+    if (d.sx <= 1e-9 || d.sy <= 1e-9) return false;   // вырожденная
+
+    // ─── 1. Локальный центр фигуры ───
+    let lcx, lcy;     // центр в локальных координатах (для circle/ellipse = cx/cy; для rect = x+w/2, y+h/2)
+    let lrx, lry;     // радиусы (для scale)
+
+    if (tag === 'circle') {
+        lcx = parseFloat(element.getAttribute('cx')) || 0;
+        lcy = parseFloat(element.getAttribute('cy')) || 0;
+        const r = parseFloat(element.getAttribute('r')) || 0;
+        lrx = r;
+        lry = r;
+    } else if (tag === 'ellipse') {
+        lcx = parseFloat(element.getAttribute('cx')) || 0;
+        lcy = parseFloat(element.getAttribute('cy')) || 0;
+        lrx = parseFloat(element.getAttribute('rx')) || 0;
+        lry = parseFloat(element.getAttribute('ry')) || 0;
+    } else if (tag === 'rect') {
+        const x = parseFloat(element.getAttribute('x')) || 0;
+        const y = parseFloat(element.getAttribute('y')) || 0;
+        const w = parseFloat(element.getAttribute('width')) || 0;
+        const h = parseFloat(element.getAttribute('height')) || 0;
+        lcx = x + w / 2;
+        lcy = y + h / 2;
+        lrx = w / 2;
+        lry = h / 2;
+    } else {
+        return false;
+    }
+
+    // ─── 2. Центр фигуры после полной матрицы (глобальные координаты) ───
+    const gc = this.applyMatrixToPoint(matrix, lcx, lcy);
+
+    // ─── 3. Новые радиусы (scale) ───
+    // При повороте без skew — размеры масштабируются на sx/sy относительно локальных осей
+    const newRx = lrx * Math.abs(d.sx);
+    const newRy = lry * Math.abs(d.sy);
+
+    // ─── 4. Запекаем в атрибуты ───
+    if (tag === 'circle') {
+        // Круг после неравномерного scale — становится эллипсом (редкий случай)
+        if (Math.abs(newRx - newRy) < 1e-6) {
+            element.setAttribute('cx', gc.x);
+            element.setAttribute('cy', gc.y);
+            element.setAttribute('r', newRx);
+        } else {
+            // превращаем в ellipse
+            const ellipse = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+            ellipse.setAttribute('cx', gc.x);
+            ellipse.setAttribute('cy', gc.y);
+            ellipse.setAttribute('rx', newRx);
+            ellipse.setAttribute('ry', newRy);
+            this._copyStyleAttrs(element, ellipse);
+            element.parentNode.replaceChild(ellipse, element);
+            element = ellipse;
+        }
+    } else if (tag === 'ellipse') {
+        element.setAttribute('cx', gc.x);
+        element.setAttribute('cy', gc.y);
+        element.setAttribute('rx', newRx);
+        element.setAttribute('ry', newRy);
+    } else if (tag === 'rect') {
+        element.setAttribute('x', gc.x - newRx);
+        element.setAttribute('y', gc.y - newRy);
+        element.setAttribute('width', newRx * 2);
+        element.setAttribute('height', newRy * 2);
+    }
+
+    // ─── 5. Оставляем rotate с новым центром ───
+    const angleDeg = d.angle * 180 / Math.PI;
+    if (Math.abs(angleDeg) > 1e-6) {
+        element.setAttribute('transform', `rotate(${angleDeg}, ${gc.x}, ${gc.y})`);
+    } else {
+        element.removeAttribute('transform');
+    }
+
+    return true;
+}
+
+_copyStyleAttrs(src, dst) {
+    const attrs = ['stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
+                   'stroke-dasharray', 'fill', 'fill-rule', 'opacity', 'class'];
+    for (const a of attrs) {
+        const v = src.getAttribute(a);
+        if (v !== null) dst.setAttribute(a, v);
+    }
+}
+
+_bakeMatrixToBezier(vector, matrix) {
+    const from = this.state.bezierPoints[vector.from];
+    const to = this.state.bezierPoints[vector.to];
+    if (from) {
+        const p = this.applyMatrixToPoint(matrix, from.x, from.y);
+        from.x = p.x; from.y = p.y;
+        if (from.element) {
+            from.element.setAttribute('cx', from.x);
+            from.element.setAttribute('cy', from.y);
+        }
+    }
+    if (to) {
+        const p = this.applyMatrixToPoint(matrix, to.x, to.y);
+        to.x = p.x; to.y = p.y;
+        if (to.element) {
+            to.element.setAttribute('cx', to.x);
+            to.element.setAttribute('cy', to.y);
+        }
+    }
+    const c1 = this.applyMatrixToPoint(matrix, vector.control1.x, vector.control1.y);
+    vector.control1.x = c1.x; vector.control1.y = c1.y;
+    const c2 = this.applyMatrixToPoint(matrix, vector.control2.x, vector.control2.y);
+    vector.control2.x = c2.x; vector.control2.y = c2.y;
+    this.updateBezierVectorPath(vector);
+    this.updateVectorGuides(vector);
+}
+
 
 // Показывает/прячет кнопку «В безье» в зависимости от выделенного элемента
 updateToBezierButtonVisibility(element) {
@@ -3064,22 +3534,246 @@ showBezierContourVisuals(vectors) {
         this.hideBezierHelpers();
     }
 }
+// Нарисовать рамку выделения
+drawSelectionRect() {
+    // Удалить старую рамку
+    const old = document.getElementById('selection-rect');
+    if (old) old.remove();
+
+    if (!this.selectionRect) return;
+    const { x0, y0, x1, y1 } = this.selectionRect;
+
+    const x = Math.min(x0, x1);
+    const y = Math.min(y0, y1);
+    const w = Math.abs(x1 - x0);
+    const h = Math.abs(y1 - y0);
+
+    if (w < 0.5 && h < 0.5) return;   // почти не тянули
+
+    const k = this.getHelperScale();
+    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.id = 'selection-rect';
+    rect.setAttribute('x', x);
+    rect.setAttribute('y', y);
+    rect.setAttribute('width', w);
+    rect.setAttribute('height', h);
+    rect.setAttribute('fill', 'rgba(77, 171, 247, 0.08)');
+    rect.setAttribute('stroke', '#4dabf7');
+    rect.setAttribute('stroke-width', (1 / k).toFixed(3));
+    rect.setAttribute('stroke-dasharray', `${(4/k).toFixed(2)},${(3/k).toFixed(2)}`);
+    rect.setAttribute('pointer-events', 'none');
+    this.helperLayer.appendChild(rect);
+}
+
+// Завершить рамку → выделить всё, что полностью внутри
+finalizeSelectionRect() {
+    const old = document.getElementById('selection-rect');
+    if (old) old.remove();
+
+    if (!this.selectionRect) return;
+    const { x0, y0, x1, y1 } = this.selectionRect;
+    const rx1 = Math.min(x0, x1);
+    const ry1 = Math.min(y0, y1);
+    const rx2 = Math.max(x0, x1);
+    const ry2 = Math.max(y0, y1);
+
+    if ((rx2 - rx1) < 0.5 || (ry2 - ry1) < 0.5) {
+        this.multiSelection = [];
+        this.updateSelectionFrames();
+        return;
+    }
+
+    // Собираем всё, что полностью внутри
+    const selected = [];
+    const k = this.getHelperScale();
+
+    // SVG-примитивы
+const allEls = this.vectorLayer.querySelectorAll('path, rect, circle, ellipse, line, polyline, polygon');
+const visitedGroups = new Set();   // чтобы не дублировать группы
+
+for (const el of allEls) {
+    if (el.classList?.contains('bezier-vector')) continue;
+    const cls = el.getAttribute('class') || '';
+    const id = el.id || '';
+    if (cls.includes('bezier-guide') || cls.includes('bezier-point') || cls.includes('bezier-control')) continue;
+    if (id.includes('indicator') || id.includes('push') || id.includes('eraser') || id.includes('selection')) continue;
+
+    // Проверяем, не входит ли элемент в <g class="vector-group">
+    let groupNode = null;
+    let node = el;
+    while (node && node !== this.vectorLayer) {
+        if (node.tagName && node.tagName.toLowerCase() === 'g' &&
+            node.classList && node.classList.contains('vector-group')) {
+            groupNode = node;
+            break;
+        }
+        node = node.parentNode;
+    }
+
+    if (groupNode) {
+        // Элемент в группе. Проверяем bbox группы, а не элемента
+        if (visitedGroups.has(groupNode)) continue;
+        try {
+            const bbox = this.getElementBBox(groupNode);
+            if (bbox.width < 0.01 && bbox.height < 0.01) continue;
+            if (bbox.x >= rx1 - 0.01 &&
+                bbox.y >= ry1 - 0.01 &&
+                bbox.x + bbox.width <= rx2 + 0.01 &&
+                bbox.y + bbox.height <= ry2 + 0.01) {
+                selected.push({ kind: 'group', el: groupNode });
+                visitedGroups.add(groupNode);
+            }
+        } catch (e) {}
+        continue;
+    }
+
+    // Обычный элемент (не в группе)
+    try {
+        const bbox = this.getElementBBox(el);
+        if (bbox.width < 0.01 && bbox.height < 0.01) continue;
+        if (bbox.x >= rx1 - 0.01 &&
+            bbox.y >= ry1 - 0.01 &&
+            bbox.x + bbox.width <= rx2 + 0.01 &&
+            bbox.y + bbox.height <= ry2 + 0.01) {
+            selected.push({ kind: 'primitive', el });
+        }
+    } catch (e) {}
+}
+
+    // Безье-контуры
+    const visited = new Set();
+	for (const vector of this.state.bezierVectors) {
+		if (!vector.path) continue;
+		if (visited.has(vector)) continue;
+
+		const contourVectors = this.findAllConnectedBezierVectors(vector);
+		for (const v of contourVectors) visited.add(v);
+		if (contourVectors.length < 2) continue;
+
+		const bbox = this.getBezierContourBBox(contourVectors);
+		if (!bbox) continue;
+		if (bbox.width < 0.01 && bbox.height < 0.01) continue;
+
+		if (bbox.x >= rx1 - 0.01 &&
+			bbox.y >= ry1 - 0.01 &&
+			bbox.x + bbox.width <= rx2 + 0.01 &&
+			bbox.y + bbox.height <= ry2 + 0.01) {
+			selected.push({ kind: 'bezier', vectors: contourVectors });
+		}
+	}
+    this.multiSelection = selected;
+    this.selectionRect = null;
+    this.updateSelectionFrames();
+
+    if (selected.length > 0) {
+        if (typeof updateStatus === 'function') {
+            updateStatus(`Выделено: ${selected.length}`, 'success');
+        }
+    }
+}
+
+// Нарисовать рамки вокруг всех выделенных (без хэндлов)
+updateSelectionFrames() {
+    // Удалить старые
+    document.querySelectorAll('.multi-selection-frame').forEach(el => el.remove());
+
+    if (!this.multiSelection || this.multiSelection.length === 0) return;
+    const k = this.getHelperScale();
+
+    for (const item of this.multiSelection) {
+        let bbox = null;
+        if (item.kind === 'primitive') {
+            try { bbox = this.getElementBBox(item.el); } catch (e) {}
+        } else if (item.kind === 'bezier' && item.vectors) {
+			bbox = this.getBezierContourBBox(item.vectors);
+		    bbox = this.getBezierContourBBox(item.vectors);
+		} else if (item.kind === 'group' && item.el) {
+			try { bbox = this.getElementBBox(item.el); } catch (e) {}
+		}
+        if (!bbox) continue;
+
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        rect.setAttribute('class', 'multi-selection-frame');
+        rect.setAttribute('x', bbox.x);
+        rect.setAttribute('y', bbox.y);
+        rect.setAttribute('width', bbox.width);
+        rect.setAttribute('height', bbox.height);
+        rect.setAttribute('fill', 'none');
+        rect.setAttribute('stroke', '#ffb347');
+        rect.setAttribute('stroke-width', (0.8 / k).toFixed(3));
+        rect.setAttribute('stroke-dasharray', `${(3/k).toFixed(2)},${(3/k).toFixed(2)}`);
+        rect.setAttribute('pointer-events', 'none');
+        this.helperLayer.appendChild(rect);
+    }
+}
+
+// Общий bbox группы
+getGroupBBox(group) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const child of group.children) {
+        let bbox = null;
+        if (child.kind === 'primitive') {
+            try { bbox = this.getElementBBox(child.el); } catch (e) {}
+        } else if (child.kind === 'bezier' && child.fakePath) {
+            try { bbox = this.getElementBBox(child.fakePath); } catch (e) {}
+        } else if (child.kind === 'group') {
+            bbox = this.getGroupBBox(child);
+        }
+        if (!bbox) continue;
+        minX = Math.min(minX, bbox.x);
+        minY = Math.min(minY, bbox.y);
+        maxX = Math.max(maxX, bbox.x + bbox.width);
+        maxY = Math.max(maxY, bbox.y + bbox.height);
+    }
+    if (!isFinite(minX)) return null;
+    return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
 
 showSelectionHandles(element) {
-const k = this.getHelperScale();
+    const k = this.getHelperScale();
     this.removeSelectionHandles();
-    
-    const bbox = this.getElementBBox(element);
-    const center = this.getElementCenter(element);
+
+    const isGroup = element.tagName && element.tagName.toLowerCase() === 'g';
+
+let bbox, center;
+if (isGroup) {
+    const raw = this.getElementRawBBox(element);
+    let tx = 0, ty = 0, sx = 1, sy = 1;
+    const tr = element.getAttribute('transform') || '';
+    const tMatch = tr.match(/translate\(([^)]+)\)/);
+    if (tMatch) {
+        const v = tMatch[1].split(/[\s,]+/).map(parseFloat);
+        tx = v[0] || 0; ty = v[1] || 0;
+    }
+    const sMatch = tr.match(/scale\(([^)]+)\)/);
+    if (sMatch) {
+        const v = sMatch[1].split(/[\s,]+/).map(parseFloat);
+        sx = v[0] !== undefined ? v[0] : 1;
+        sy = v[1] !== undefined ? v[1] : sx;
+    }
+
+    // bbox после scale (относительно raw origin) + translate
+    bbox = {
+        x: raw.x * sx + tx,
+        y: raw.y * sy + ty,
+        width: raw.width * sx,
+        height: raw.height * sy
+    };
+    center = {
+        x: (raw.x + raw.width / 2) * sx + tx,
+        y: (raw.y + raw.height / 2) * sy + ty
+    };
+} else {
+    bbox = this.getElementBBox(element);
+    center = this.getElementCenter(element);
+}
+
     const rotation = this.getElementRotation(element);
     const angleDeg = rotation.angle * 180 / Math.PI;
-    
-    // Группа для хендлов
+
     const handles = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     handles.id = 'selection-handles';
-    
-    // === РАМКА ===
-    // Рамка рисуется вокруг НЕповёрнутого bbox, но поворачивается вокруг центра фигуры
+
     const frame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     frame.setAttribute('x', bbox.x);
     frame.setAttribute('y', bbox.y);
@@ -3090,16 +3784,12 @@ const k = this.getHelperScale();
     frame.setAttribute('stroke-width', (0.5 / k).toFixed(3));
     frame.setAttribute('stroke-dasharray', '5,5');
     frame.setAttribute('pointer-events', 'none');
-    
-    // Поворачиваем рамку вокруг центра фигуры
     if (rotation.angle !== 0) {
         frame.setAttribute('transform', `rotate(${angleDeg}, ${center.x}, ${center.y})`);
     }
     handles.appendChild(frame);
-    
-    // === 8 ТОЧЕК МАСШТАБИРОВАНИЯ ===
 
-const handleSize = 4 / k;
+    const handleSize = 4 / k;
     const positions = [
         { x: bbox.x, y: bbox.y, cursor: 'nw-resize', type: 'nw' },
         { x: bbox.x + bbox.width / 2, y: bbox.y, cursor: 'n-resize', type: 'n' },
@@ -3110,7 +3800,7 @@ const handleSize = 4 / k;
         { x: bbox.x, y: bbox.y + bbox.height, cursor: 'sw-resize', type: 'sw' },
         { x: bbox.x, y: bbox.y + bbox.height / 2, cursor: 'w-resize', type: 'w' }
     ];
-    
+
     positions.forEach(pos => {
         const handle = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
         handle.setAttribute('x', pos.x - handleSize / 2);
@@ -3122,66 +3812,53 @@ const handleSize = 4 / k;
         handle.setAttribute('stroke-width', '0.5');
         handle.setAttribute('cursor', pos.cursor);
         handle.setAttribute('data-type', pos.type);
-        
-        // Поворачиваем хендлы вместе с рамкой
         if (rotation.angle !== 0) {
             handle.setAttribute('transform', `rotate(${angleDeg}, ${center.x}, ${center.y})`);
         }
-        
-        // Обработчик начала масштабирования
         handle.addEventListener('mousedown', (e) => {
             e.stopPropagation();
             e.preventDefault();
             this.startResizing(e, pos.type);
         });
-        
         handles.appendChild(handle);
     });
-    // === ТОЧКА ЦЕНТРА ВРАЩЕНИЯ ===
-const centerPoint = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-centerPoint.setAttribute('cx', center.x);
-centerPoint.setAttribute('cy', center.y);
-centerPoint.setAttribute('r', (2 / k).toFixed(3));
-centerPoint.setAttribute('fill', 'rgba(255, 107, 107, 0.3)');
-centerPoint.setAttribute('stroke', '#ff6b6b');
-centerPoint.setAttribute('stroke-width', '1');
-centerPoint.setAttribute('cursor', 'move');
-centerPoint.setAttribute('data-type', 'pivot');
 
-centerPoint.addEventListener('mousedown', (e) => {
-    e.stopPropagation();
-    e.preventDefault();
-    this.startPivotDrag(e);
-});
+    const centerPoint = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    centerPoint.setAttribute('cx', center.x);
+    centerPoint.setAttribute('cy', center.y);
+    centerPoint.setAttribute('r', (2 / k).toFixed(3));
+    centerPoint.setAttribute('fill', 'rgba(255, 107, 107, 0.3)');
+    centerPoint.setAttribute('stroke', '#ff6b6b');
+    centerPoint.setAttribute('stroke-width', '1');
+    centerPoint.setAttribute('cursor', 'move');
+    centerPoint.setAttribute('data-type', 'pivot');
+    centerPoint.addEventListener('mousedown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        this.startPivotDrag(e);
+    });
+    handles.appendChild(centerPoint);
 
-handles.appendChild(centerPoint);
-    // === ТОЧКА ПОВОРОТА ===
     const rotateHandleY = bbox.y - (30 / k);
     const rotateHandle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-	//rotateHandle.setAttribute('cx', bbox.x + bbox.width / 2);
     rotateHandle.setAttribute('cx', center.x);
-	rotateHandle.setAttribute('cy', rotateHandleY);
+    rotateHandle.setAttribute('cy', rotateHandleY);
     rotateHandle.setAttribute('r', (3 / k).toFixed(3));
     rotateHandle.setAttribute('fill', '#ff6b6b');
     rotateHandle.setAttribute('stroke', 'white');
     rotateHandle.setAttribute('stroke-width', '1');
     rotateHandle.setAttribute('cursor', 'grab');
     rotateHandle.setAttribute('data-type', 'rotate');
-    
-    // Поворачиваем точку поворота вместе с рамкой
     if (rotation.angle !== 0) {
         rotateHandle.setAttribute('transform', `rotate(${angleDeg}, ${center.x}, ${center.y})`);
     }
-    
     rotateHandle.addEventListener('mousedown', (e) => {
         e.stopPropagation();
         e.preventDefault();
         this.startRotating(e);
     });
-    
     handles.appendChild(rotateHandle);
-    
-    // Добавляем в helperLayer
+
     this.helperLayer.appendChild(handles);
 }
 
@@ -3775,7 +4452,14 @@ startElementDrag(e, element) {
     this.state.draggingStartMouseY = coords.y;
     
     const tag = element.tagName.toLowerCase();
-    
+	
+if (tag === 'g') {
+    this.state.gStartTransform = element.getAttribute('transform') || '';
+    this.state.gStartMouseX = coords.x;
+    this.state.gStartMouseY = coords.y;
+    this.svg.style.cursor = 'grabbing';
+    return;
+}
     // Сохраняем начальные координаты
     if (tag === 'image') {
         this.state.draggingStartElementX = parseFloat(element.getAttribute('x')) || 0;
@@ -3876,7 +4560,40 @@ doElementDrag(e) {
     
     const dx = coords.x - this.state.draggingStartMouseX;
     const dy = coords.y - this.state.draggingStartMouseY;
-    
+
+
+if (tag === 'g') {
+    const dx = coords.x - this.state.gStartMouseX;
+    const dy = coords.y - this.state.gStartMouseY;
+
+    const initialTransform = this.state.gStartTransform || '';
+
+    // Начальный translate
+    let tx0 = 0, ty0 = 0;
+    const tMatch = initialTransform.match(/translate\(([^)]+)\)/);
+    if (tMatch) {
+        const v = tMatch[1].split(/[\s,]+/).map(parseFloat);
+        tx0 = v[0] || 0; ty0 = v[1] || 0;
+    }
+    const newTx = tx0 + dx;
+    const newTy = ty0 + dy;
+
+    // Сохраняем всё, кроме translate
+    let rest = initialTransform.replace(/translate\([^)]+\)/g, '').trim();
+
+    const parts = [];
+    if (newTx !== 0 || newTy !== 0) parts.push(`translate(${newTx.toFixed(3)}, ${newTy.toFixed(3)})`);
+    if (rest) parts.push(rest);
+
+    element.setAttribute('transform', parts.join(' ') || '');
+
+    if (this.selectedElement === element) this.updateSelectionHandles();
+    return;
+}
+
+
+
+
     // Двигаем координаты элемента
     if (tag === 'image') {
         element.setAttribute('x', this.state.draggingStartElementX + dx);
@@ -3926,7 +4643,12 @@ doElementDrag(e) {
 
 stopElementDrag() {
     if (!this.state.isDraggingElement) return;
-    
+	
+	this.state.gStartTranslateX = null;
+	this.state.gStartTranslateY = null;
+	this.state.gStartMouseX = null;
+	this.state.gStartMouseY = null;
+	
     this.state.bezierContourDragData = null;
     this.state.lineDragData = null;
     this.state.draggingStartPathD = null;
@@ -4025,23 +4747,43 @@ updatePivotPreview(x, y) {
 // МАСШТАБИРОВАНИЕ
 startResizing(e, handleType) {
     if (!this.selectedElement) return;
-    
+
     const coords = this.getSVGCoordinates(e);
     const element = this.selectedElement;
-    
+
     this.isResizing = true;
-    
-    // Сохраняем начальные данные
+
+    const isGroup = element.tagName.toLowerCase() === 'g';
+
+    let bbox;
+    if (isGroup) {
+        const raw = this.getElementRawBBox(element);
+        let tx = 0, ty = 0;
+        const tr = element.getAttribute('transform') || '';
+        const tMatch = tr.match(/translate\(([^)]+)\)/);
+        if (tMatch) {
+            const v = tMatch[1].split(/[\s,]+/).map(parseFloat);
+            tx = v[0] || 0; ty = v[1] || 0;
+        }
+        bbox = { x: raw.x + tx, y: raw.y + ty, width: raw.width, height: raw.height };
+    } else {
+        bbox = this.getElementBBox(element);
+    }
+
     this.resizeStart = {
         mouseX: coords.x,
         mouseY: coords.y,
-        bbox: this.getElementBBox(element),
+        bbox: bbox,
         position: this.getElementPosition(element),
         center: this.getElementCenter(element),
         rotation: this.getElementRotation(element),
         type: handleType,
         element: element
     };
+
+    if (isGroup) {
+        this.resizeStart.rawBBox = this.getElementRawBBox(element);
+    }
 }
 
 doResize(e) {
@@ -4093,7 +4835,19 @@ doResize(e) {
         newBBox.height = Math.max(10, data.bbox.height - dy);
         newBBox.y = data.bbox.y + data.bbox.height - newBBox.height;
     }
-    
+bbox: element.tagName.toLowerCase() === 'g'
+    ? (() => {
+        const raw = this.getElementRawBBox(element);
+        let tx = 0, ty = 0;
+        const tr = element.getAttribute('transform') || '';
+        const tM = tr.match(/translate\(([^)]+)\)/);
+        if (tM) {
+            const v = tM[1].split(/[\s,]+/).map(parseFloat);
+            tx = v[0] || 0; ty = v[1] || 0;
+        }
+        return { x: raw.x + tx, y: raw.y + ty, width: raw.width, height: raw.height };
+    })()
+    : this.getElementBBox(element),
     // Применяем новый bbox к элементу
     this.applyBBoxToElement(element, newBBox, data.position);
     
@@ -4105,19 +4859,56 @@ applyBBoxToElement(element, bbox, originalPosition) {
     const tag = element.tagName.toLowerCase();
     const cx = bbox.x + bbox.width / 2;
     const cy = bbox.y + bbox.height / 2;
-    
+if (tag === 'g') {
+    const raw = this.getElementRawBBox(element);
+    let tx = 0, ty = 0, rotAngle = 0, rotCx = 0, rotCy = 0;
+    const tr = element.getAttribute('transform') || '';
+    const tMatch = tr.match(/translate\(([^)]+)\)/);
+    if (tMatch) {
+        const v = tMatch[1].split(/[\s,]+/).map(parseFloat);
+        tx = v[0] || 0; ty = v[1] || 0;
+    }
+    const rMatch = tr.match(/rotate\(([^,]+),\s*([^,]+),\s*([^)]+)\)/);
+    if (rMatch) {
+        rotAngle = parseFloat(rMatch[1]) || 0;
+        rotCx = parseFloat(rMatch[2]) || 0;
+        rotCy = parseFloat(rMatch[3]) || 0;
+    }
+
+    const scaleX = bbox.width / (raw.width || 1);
+    const scaleY = bbox.height / (raw.height || 1);
+
+    // Новый центр raw bbox — куда должен попасть центр
+    const newCx0 = bbox.x + bbox.width / 2;
+    const newCy0 = bbox.y + bbox.height / 2;
+
+    // Масштабируем каждого ребёнка через scale, но через transform на <g>
+    // translate — так, чтобы raw center сместился в (newCx0, newCy0)
+    const rawCx = raw.x + raw.width / 2;
+    const rawCy = raw.y + raw.height / 2;
+    const newTx = newCx0 - rawCx * scaleX;
+    const newTy = newCy0 - rawCy * scaleY;
+
+    const parts = [];
+    if (newTx !== 0 || newTy !== 0) parts.push(`translate(${newTx}, ${newTy})`);
+    if (scaleX !== 1 || scaleY !== 1) parts.push(`scale(${scaleX}, ${scaleY})`);
+    if (rotAngle !== 0) {
+        parts.push(`rotate(${rotAngle}, ${rotCx}, ${rotCy})`);
+    }
+    element.setAttribute('transform', parts.join(' ') || '');
+    return;
+}
+
     if (tag === 'circle') {
         const r = Math.min(bbox.width, bbox.height) / 2;
         element.setAttribute('cx', cx);
         element.setAttribute('cy', cy);
         element.setAttribute('r', r);
-        
     } else if (tag === 'rect') {
         element.setAttribute('x', bbox.x);
         element.setAttribute('y', bbox.y);
         element.setAttribute('width', bbox.width);
         element.setAttribute('height', bbox.height);
-        
     } else if (tag === 'line') {
         const oldCenter = {
             x: (originalPosition.x1 + originalPosition.x2) / 2,
@@ -4125,43 +4916,32 @@ applyBBoxToElement(element, bbox, originalPosition) {
         };
         const scaleX = bbox.width / (Math.abs(originalPosition.x2 - originalPosition.x1) || 1);
         const scaleY = bbox.height / (Math.abs(originalPosition.y2 - originalPosition.y1) || 1);
-        
         element.setAttribute('x1', oldCenter.x + (originalPosition.x1 - oldCenter.x) * scaleX);
         element.setAttribute('y1', oldCenter.y + (originalPosition.y1 - oldCenter.y) * scaleY);
         element.setAttribute('x2', oldCenter.x + (originalPosition.x2 - oldCenter.x) * scaleX);
         element.setAttribute('y2', oldCenter.y + (originalPosition.y2 - oldCenter.y) * scaleY);
-        
         const newCenter = this.getElementCenter(element);
         element.setAttribute('x1', parseFloat(element.getAttribute('x1')) + cx - newCenter.x);
         element.setAttribute('y1', parseFloat(element.getAttribute('y1')) + cy - newCenter.y);
         element.setAttribute('x2', parseFloat(element.getAttribute('x2')) + cx - newCenter.x);
         element.setAttribute('y2', parseFloat(element.getAttribute('y2')) + cy - newCenter.y);
-        
     } else if (tag === 'path') {
-        // Перемещаем каждую точку относительно центра
         const d = element.getAttribute('d');
         if (!d) return;
-        
         const oldBBox = this.getElementBBox(element);
         const oldCx = oldBBox.x + oldBBox.width / 2;
         const oldCy = oldBBox.y + oldBBox.height / 2;
         const scaleX = bbox.width / (oldBBox.width || 1);
         const scaleY = bbox.height / (oldBBox.height || 1);
-        
-        // Преобразуем все координаты в path
         const commands = d.match(/[a-zA-Z][^a-zA-Z]*/g) || [];
         let newD = '';
-        
         commands.forEach(cmd => {
             const type = cmd[0];
             const coords = cmd.slice(1).trim().split(/[\s,]+/).map(Number);
             let newCmd = type;
-            
             for (let i = 0; i < coords.length; i += 2) {
                 if (i + 1 < coords.length) {
-                    // Масштабируем относительно старого центра
                     const x = oldCx + (coords[i] - oldCx) * scaleX;
-                    // Сдвигаем к новому центру
                     const newX = x + (cx - oldCx);
                     const y = oldCy + (coords[i + 1] - oldCy) * scaleY;
                     const newY = y + (cy - oldCy);
@@ -4170,10 +4950,8 @@ applyBBoxToElement(element, bbox, originalPosition) {
             }
             newD += newCmd + ' ';
         });
-        
         element.setAttribute('d', newD.trim());
     }
-	
 }
 
 // ПОВОРОТ
@@ -4377,7 +5155,8 @@ document.querySelectorAll('.vector-tool-btn').forEach(btn => {
 });
 const toolBtn = document.querySelector(`.vector-tool-btn[data-vector-tool="${tool}"]`);
 if (toolBtn) toolBtn.classList.add('active');
-    
+    document.getElementById('sel_group').style.display = 
+        tool === 'select' ? 'flex' : 'none';
     // Показываем/скрываем настройки инструментов
     document.getElementById('penSettings').style.display = 
         tool === 'pen' ? 'block' : 'none';
@@ -7905,6 +8684,141 @@ fitCubic(points, first, last, tHat1, tHat2, error) {
     return leftCurves.concat(rightCurves);
 }
 
+startMultiDrag(x, y) {
+    this.isDraggingMulti = true;
+    this.multiDragStartX = x;
+    this.multiDragStartY = y;
+
+    // Снимок позиций всех выделенных
+    this.multiDragSnapshot = [];
+    for (const item of this.multiSelection) {
+        const snap = { kind: item.kind, data: null };
+
+        if (item.kind === 'primitive') {
+            const el = item.el;
+            const tag = el.tagName.toLowerCase();
+            if (tag === 'line') {
+                snap.data = {
+                    x1: parseFloat(el.getAttribute('x1')) || 0,
+                    y1: parseFloat(el.getAttribute('y1')) || 0,
+                    x2: parseFloat(el.getAttribute('x2')) || 0,
+                    y2: parseFloat(el.getAttribute('y2')) || 0
+                };
+            } else if (tag === 'rect') {
+                snap.data = {
+                    x: parseFloat(el.getAttribute('x')) || 0,
+                    y: parseFloat(el.getAttribute('y')) || 0
+                };
+            } else if (tag === 'circle' || tag === 'ellipse') {
+                snap.data = {
+                    cx: parseFloat(el.getAttribute('cx')) || 0,
+                    cy: parseFloat(el.getAttribute('cy')) || 0
+                };
+            } else if (tag === 'path') {
+                snap.data = { d: el.getAttribute('d') || '' };
+            }
+        } else if (item.kind === 'bezier') {
+            // Снимок точек и control для всех векторов контура
+            const pointIndices = new Set();
+            for (const v of item.vectors) {
+                pointIndices.add(v.from);
+                pointIndices.add(v.to);
+            }
+            const pointSnaps = {};
+            for (const idx of pointIndices) {
+                const p = this.state.bezierPoints[idx];
+                if (p) pointSnaps[idx] = { x: p.x, y: p.y };
+            }
+            const vectorSnaps = item.vectors.map(v => ({
+                c1x: v.control1.x, c1y: v.control1.y,
+                c2x: v.control2.x, c2y: v.control2.y
+            }));
+            snap.data = { pointSnaps, vectorSnaps };
+        }
+
+        this.multiDragSnapshot.push(snap);
+    }
+
+    this.svg.style.cursor = 'grabbing';
+}
+
+applyMultiDrag(dx, dy) {
+    for (let i = 0; i < this.multiSelection.length; i++) {
+        const item = this.multiSelection[i];
+        const snap = this.multiDragSnapshot[i];
+        if (!snap || !snap.data) continue;
+
+        // ─── Примитив ───
+        if (item.kind === 'primitive') {
+            const el = item.el;
+            const tag = el.tagName.toLowerCase();
+            if (tag === 'line') {
+                el.setAttribute('x1', snap.data.x1 + dx);
+                el.setAttribute('y1', snap.data.y1 + dy);
+                el.setAttribute('x2', snap.data.x2 + dx);
+                el.setAttribute('y2', snap.data.y2 + dy);
+            } else if (tag === 'rect') {
+                el.setAttribute('x', snap.data.x + dx);
+                el.setAttribute('y', snap.data.y + dy);
+            } else if (tag === 'circle' || tag === 'ellipse') {
+                el.setAttribute('cx', snap.data.cx + dx);
+                el.setAttribute('cy', snap.data.cy + dy);
+            } else if (tag === 'path') {
+                el.setAttribute('d', this.translatePath(snap.data.d, dx, dy));
+            }
+        }
+        // ─── Безье-контур ───
+        else if (item.kind === 'bezier') {
+            for (const idxStr in snap.data.pointSnaps) {
+                const idx = parseInt(idxStr);
+                const p = this.state.bezierPoints[idx];
+                const s = snap.data.pointSnaps[idxStr];
+                if (p) {
+                    p.x = s.x + dx;
+                    p.y = s.y + dy;
+                    if (p.element) {
+                        p.element.setAttribute('cx', p.x);
+                        p.element.setAttribute('cy', p.y);
+                    }
+                }
+            }
+            for (let vi = 0; vi < item.vectors.length; vi++) {
+                const v = item.vectors[vi];
+                const vs = snap.data.vectorSnaps[vi];
+                if (!vs) continue;
+                v.control1.x = vs.c1x + dx;
+                v.control1.y = vs.c1y + dy;
+                v.control2.x = vs.c2x + dx;
+                v.control2.y = vs.c2y + dy;
+                this.updateBezierVectorPath(v);
+                this.updateVectorGuides(v);
+            }
+        }
+    }
+
+    // Обновить рамки вокруг выделенных
+    this.updateSelectionFrames();
+}
+
+clearMultiSelection() {
+    if (!this.multiSelection) {
+        this.multiSelection = [];
+        return;
+    }
+    // Если безье-контуры были скрыты — вернуть видимость
+    for (const item of this.multiSelection) {
+        if (item.kind === 'bezier' && item.vectors) {
+            // Вернуть v.path (если скрывали)
+            for (const v of item.vectors) {
+                if (v.path) v.path.style.display = '';
+            }
+        }
+    }
+    this.multiSelection = [];
+    this.updateSelectionFrames();
+}
+
+
 // МЫШЬ  VectorEditor.onMouseDown
 onMouseDown(e) {
     const coords = this.getSVGCoordinates(e);
@@ -7913,7 +8827,28 @@ onMouseDown(e) {
     if (this.state.currentTool !== 'push' && this._pendingBezierConvert) {
         this.commitPendingBezierConvert();
     }	
-	
+// ─── ПРОВЕРКА: клик по одному из multiSelection ───
+if (this.multiSelection && this.multiSelection.length > 0) {
+    let clickedInMulti = false;
+    for (const item of this.multiSelection) {
+        let bbox = null;
+        if (item.kind === 'primitive') {
+            try { bbox = this.getElementBBox(item.el); } catch (e) {}
+        } else if (item.kind === 'bezier' && item.vectors) {
+            bbox = this.getBezierContourBBox(item.vectors);
+        }
+        if (bbox && coords.x >= bbox.x && coords.x <= bbox.x + bbox.width &&
+            coords.y >= bbox.y && coords.y <= bbox.y + bbox.height) {
+            clickedInMulti = true;
+            break;
+        }
+    }
+
+    if (clickedInMulti) {
+        this.startMultiDrag(coords.x, coords.y);
+        return;
+    }
+}
 if (this.state.currentTool === 'fill-shape') {
     e.preventDefault();
     
@@ -8021,7 +8956,30 @@ if (this.state.currentTool === 'select') {
     if (isHandle) return;
     
     if (isBezierPoint || isBezierControl || isBezierGuide) return;
-    
+// Если уже выделена группа и клик внутри её bbox — начинаем drag
+if (this.selectedElement && this.selectedElement.tagName.toLowerCase() === 'g' &&
+    this.selectedElement.classList.contains('vector-group')) {
+	const coords = this.getSVGCoordinates(e);
+    const gBBox = this.getElementBBox(this.selectedElement);
+    if (gBBox && coords.x >= gBBox.x && coords.x <= gBBox.x + gBBox.width &&
+        coords.y >= gBBox.y && coords.y <= gBBox.y + gBBox.height) {
+        this.startElementDrag(e, this.selectedElement);
+        return;
+    }
+}
+// Клик по ребёнку <g class="vector-group"> → выделяем <g>
+let groupAncestor = null;
+if (target !== this.vectorLayer && target !== this.svg) {
+    let node = target;
+    while (node && node !== this.vectorLayer) {
+        if (node.tagName && node.tagName.toLowerCase() === 'g' &&
+            node.classList && node.classList.contains('vector-group')) {
+            groupAncestor = node;
+            break;
+        }
+        node = node.parentNode;
+    }
+}
     // Клик по фейковому path безье-контура (уже выделен)
     if (target.dataset && target.dataset.isBezierContour === 'true') {
         this.startElementDrag(e, target);
@@ -8039,15 +8997,37 @@ if (this.state.currentTool === 'select') {
     const isVectorElement = tag === 'path' || tag === 'line' || tag === 'rect' || tag === 'circle' || tag === 'ellipse';
     
     // Если клик точно по вектору
-    if (isVectorElement && target !== this.worksheetLayer) {
-        if (this.selectedElement && this.selectedElement !== target) {
-            this.clearSelection();
-            this.selectionAngle = 0;
+if (isVectorElement && target !== this.worksheetLayer) {
+    // Проверяем, не в группе ли target
+    let groupNode = null;
+    let node = target;
+    while (node && node !== this.vectorLayer) {
+        if (node.tagName && node.tagName.toLowerCase() === 'g' &&
+            node.classList && node.classList.contains('vector-group')) {
+            groupNode = node;
+            break;
         }
-        this.selectElement(target);
-        this.startElementDrag(e, target);
-        return;
+        node = node.parentNode;
     }
+	if (groupNode) {
+		if (this.selectedElement !== groupNode) {
+			this.clearSelection();
+			this.selectionAngle = 0;
+		}
+		this.selectElement(groupNode);
+		this.startElementDrag(e, groupNode);
+		return;
+	}
+    // Не в группе — обычное выделение
+    if (this.selectedElement && this.selectedElement !== target) {
+        this.clearSelection();
+        this.selectionAngle = 0;
+    }
+    this.selectElement(target);
+    this.startElementDrag(e, target);
+    return;
+}
+
     
     // === КЛИК ПО ПУСТОМУ МЕСТУ — ищем ближайший элемент в радиусе ===
     const coords = this.getSVGCoordinates(e);
@@ -8055,24 +9035,37 @@ if (this.state.currentTool === 'select') {
     
     const nearest = this.findNearestVectorAtPoint(coords.x, coords.y, searchRadius);
     
-    if (nearest) {
-        if (nearest.isBezier) {
-            this.selectBezierContour(nearest.element);
-            this.startBezierContourDrag(e, nearest.element);
-        } else {
-            if (this.selectedElement && this.selectedElement !== nearest.element) {
-                this.clearSelection();
-                this.selectionAngle = 0;
-            }
-            this.selectElement(nearest.element);
-            this.startElementDrag(e, nearest.element);
-        }
-        return;
-    }
+	if (nearest) {
+		if (nearest.isGroup) {
+			if (this.selectedElement !== nearest.element) {
+				this.clearSelection();
+				this.selectionAngle = 0;
+			}
+			this.selectElement(nearest.element);
+			this.startElementDrag(e, nearest.element);
+			return;
+		}
+		if (nearest.isBezier) {
+			this.selectBezierContour(nearest.element);
+			this.startBezierContourDrag(e, nearest.element);
+		} else {
+			if (this.selectedElement && this.selectedElement !== nearest.element) {
+				this.clearSelection();
+				this.selectionAngle = 0;
+			}
+			this.selectElement(nearest.element);
+			this.startElementDrag(e, nearest.element);
+		}
+		return;
+	}
     
     // Пустое место — снимаем выделение
-    this.clearSelection();
-    return;
+	this.clearSelection();
+	this.multiSelection = [];
+	this.selectionRect = { x0: coords.x, y0: coords.y, x1: coords.x, y1: coords.y };
+	this.isDrawingRect = true;
+	this.updateSelectionFrames();
+return;
 }
 
     
@@ -8214,7 +9207,19 @@ if (this.state.currentTool === 'pen') {
 
 onMouseMove(e) {
     this.updateCoordinates(e);
-    const coords = this.getSVGCoordinates(e);
+	const coords = this.getSVGCoordinates(e);
+	if (this.isDraggingMulti && this.multiDragSnapshot) {
+		const dx = coords.x - this.multiDragStartX;
+		const dy = coords.y - this.multiDragStartY;
+		this.applyMultiDrag(dx, dy);
+		return;
+	}
+	if (this.isDrawingRect && this.selectionRect) {
+		this.selectionRect.x1 = coords.x;
+		this.selectionRect.y1 = coords.y;
+		this.drawSelectionRect();
+		return;
+	}
     this.state.lastMouseX = coords.x;
     this.state.lastMouseY = coords.y;
     if (this.state.isDraggingPhoto && this.state.draggingPhotoElement) {
@@ -8325,7 +9330,20 @@ if (this.state.currentTool === 'eraser') {
 }
 
 onMouseUp() {
-    
+if (this.isDraggingMulti) {
+    this.isDraggingMulti = false;
+    this.multiDragSnapshot = null;
+    if (this.state.currentTool === 'select') {
+        this.svg.style.cursor = 'move';
+    }
+    this.saveSnapshot();
+    return;
+}
+if (this.isDrawingRect && this.selectionRect) {
+    this.isDrawingRect = false;
+    this.finalizeSelectionRect();
+    return;
+}
     if (this.isResizing || this.isRotating) {
 		if (this.isResizing) {
 			this.isResizing = false;
@@ -8656,13 +9674,30 @@ findNearestVectorAtPoint(x, y, searchRadius) {
             return true;
         });
     
-    for (const el of allElements) {
-        const dist = this.distanceToElement(x, y, el);
-        if (dist < minDist) {
-            minDist = dist;
-            nearest = { element: el, isBezier: false, distance: dist };
+for (const el of allElements) {
+    // Перевод клика в локальную систему элемента (если есть transform)
+    let lx = x, ly = y;
+    const transform = el.getAttribute('transform') || '';
+    if (transform) {
+        const m = this.parseTransformString(transform);
+        if (m && !this.isIdentityMatrix(m)) {
+            const det = m.a * m.d - m.b * m.c;
+            if (Math.abs(det) > 1e-9) {
+                const invA =  m.d / det, invB = -m.b / det;
+                const invC = -m.c / det, invD =  m.a / det;
+                const invE = (m.c * m.f - m.d * m.e) / det;
+                const invF = (m.b * m.e - m.a * m.f) / det;
+                lx = invA * x + invC * y + invE;
+                ly = invB * x + invD * y + invF;
+            }
         }
     }
+    const dist = this.distanceToElement(lx, ly, el);
+    if (dist < minDist) {
+        minDist = dist;
+        nearest = { element: el, isBezier: false, distance: dist };
+    }
+}
     
     // === 2. Ищем среди безье-векторов ===
     for (const vector of this.state.bezierVectors) {
@@ -8697,7 +9732,22 @@ findNearestVectorAtPoint(x, y, searchRadius) {
             prevY = p.y;
         }
     }
-    
+if (nearest && nearest.element) {
+    let node = nearest.element;
+    while (node && node !== this.vectorLayer) {
+        if (node.tagName && node.tagName.toLowerCase() === 'g' &&
+            node.classList && node.classList.contains('vector-group')) {
+            // Возвращаем группу вместо элемента
+            return {
+                element: node,
+                isBezier: false,
+                isGroup: true,
+                distance: nearest.distance
+            };
+        }
+        node = node.parentNode;
+    }
+}
     return nearest;
 }
 
@@ -13799,24 +14849,44 @@ wrapVectorLayerAsSVGElement(name = 'SVG из вектора') {
     }
     
     // ─── 2. Обычные примитивы (из vectorLayer) → мировые ───
-    const primitiveWorldData = [];  // { tag, attrs (мировые), el }
-    const primitivesToRemove = [];
-    
-    this.vectorLayer.querySelectorAll('path, line, rect, circle, ellipse').forEach(el => {
-        if (el.classList?.contains('bezier-vector')) return;
-        const cls = el.getAttribute('class') || '';
-        const id = el.id || '';
-        if (cls.includes('bezier-guide') || cls.includes('bezier-point') || cls.includes('bezier-control')) return;
-        if (id.includes('indicator') || id.includes('push') || id.includes('eraser') || id.includes('selection')) return;
-        
-        const points = this.captureElementPoints(el);
-        if (points && points.length >= 2) paths.push(points);
-        
-        const attrs = {};
-        for (const attr of el.attributes) attrs[attr.name] = attr.value;
-        primitiveWorldData.push({ tag: el.tagName.toLowerCase(), attrs, el });
+const primitiveWorldData = [];
+const primitivesToRemove = [];
+
+const collectNode = (el) => {
+    const tag = el.tagName.toLowerCase();
+
+    // Группа
+    if (tag === 'g' && el.classList && el.classList.contains('vector-group')) {
+        const children = [];
+        for (const child of el.children) {
+            const c = collectNode(child);
+            if (c) children.push(c);
+        }
         primitivesToRemove.push(el);
-    });
+        if (children.length === 0) return null;
+        return {
+            tag: 'group',
+            transform: el.getAttribute('transform') || '',
+            children: children
+        };
+    }
+
+    // Примитив
+    const points = this.captureElementPoints(el);
+    if (points && points.length >= 2) paths.push(points);
+
+    const attrs = {};
+    for (const attr of el.attributes) attrs[attr.name] = attr.value;
+
+    primitivesToRemove.push(el);
+    return { tag, attrs, el };
+};
+
+const topLevel = [];
+for (const child of Array.from(this.vectorLayer.children)) {
+    const n = collectNode(child);
+    if (n) topLevel.push(n);
+}
     
     if (elements.length === 0 && paths.length === 0 && bezierWorldPoints.length === 0 && primitiveWorldData.length === 0) {
         return null;
@@ -13831,15 +14901,7 @@ wrapVectorLayerAsSVGElement(name = 'SVG из вектора') {
         if (p.x > maxX) maxX = p.x;
         if (p.y > maxY) maxY = p.y;
     }
-    for (const item of primitiveWorldData) {
-        const pts = this.vectorElementToPoints({ tag: item.tag, attrs: item.attrs });
-        for (const p of pts) {
-            if (p.x < minX) minX = p.x;
-            if (p.y < minY) minY = p.y;
-            if (p.x > maxX) maxX = p.x;
-            if (p.y > maxY) maxY = p.y;
-        }
-    }
+
     // Точки полилиний — тоже
     for (const path of paths) {
         for (const p of path) {
@@ -14000,39 +15062,54 @@ wrapVectorLayerAsSVGElement(name = 'SVG из вектора') {
     }
     
     // ─── 6. Обычные примитивы → локальные ───
-    for (const item of primitiveWorldData) {
-        const attrs = { ...item.attrs };
-        const tag = item.tag;
-        
-        if (tag === 'path') {
-            if (attrs.d) attrs.d = worldToLocalD(attrs.d);
-        } else if (tag === 'line') {
-            const p1 = worldToLocal(parseFloat(attrs.x1) || 0, parseFloat(attrs.y1) || 0);
-            const p2 = worldToLocal(parseFloat(attrs.x2) || 0, parseFloat(attrs.y2) || 0);
-            attrs.x1 = String(p1.x); attrs.y1 = String(p1.y);
-            attrs.x2 = String(p2.x); attrs.y2 = String(p2.y);
-        } else if (tag === 'rect') {
-            const c1 = worldToLocal(parseFloat(attrs.x) || 0, parseFloat(attrs.y) || 0);
-            const c2 = worldToLocal(
-                (parseFloat(attrs.x) || 0) + (parseFloat(attrs.width) || 0),
-                (parseFloat(attrs.y) || 0) + (parseFloat(attrs.height) || 0)
-            );
-            attrs.x = String(Math.min(c1.x, c2.x));
-            attrs.y = String(Math.min(c1.y, c2.y));
-            attrs.width = String(Math.abs(c2.x - c1.x));
-            attrs.height = String(Math.abs(c2.y - c1.y));
-        } else if (tag === 'circle') {
-            const c = worldToLocal(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
-            attrs.cx = String(c.x); attrs.cy = String(c.y);
-            // r не меняется (масштаб применяется при unwrap)
-        } else if (tag === 'ellipse') {
-            const c = worldToLocal(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
-            attrs.cx = String(c.x); attrs.cy = String(c.y);
+const convertToLocal = (node) => {
+    if (node.tag === 'group' && node.children) {
+        const children = [];
+        for (const child of node.children) {
+            const c = convertToLocal(child);
+            if (c) children.push(c);
         }
-        
-        elements.push({ tag, attrs });
+        if (children.length === 0) return null;
+        return {
+            tag: 'group',
+            transform: node.transform,
+            children: children
+        };
     }
-    
+
+    // Примитив
+    const attrs = { ...node.attrs };
+    const tag = node.tag;
+
+    if (tag === 'path') {
+        if (attrs.d) attrs.d = worldToLocalD(attrs.d);
+    } else if (tag === 'line') {
+        const p1 = worldToLocal(parseFloat(attrs.x1) || 0, parseFloat(attrs.y1) || 0);
+        const p2 = worldToLocal(parseFloat(attrs.x2) || 0, parseFloat(attrs.y2) || 0);
+        attrs.x1 = String(p1.x); attrs.y1 = String(p1.y);
+        attrs.x2 = String(p2.x); attrs.y2 = String(p2.y);
+    } else if (tag === 'rect') {
+        const c1 = worldToLocal(parseFloat(attrs.x) || 0, parseFloat(attrs.y) || 0);
+        const c2 = worldToLocal(
+            (parseFloat(attrs.x) || 0) + (parseFloat(attrs.width) || 0),
+            (parseFloat(attrs.y) || 0) + (parseFloat(attrs.height) || 0)
+        );
+        attrs.x = String(Math.min(c1.x, c2.x));
+        attrs.y = String(Math.min(c1.y, c2.y));
+        attrs.width = String(Math.abs(c2.x - c1.x));
+        attrs.height = String(Math.abs(c2.y - c1.y));
+    } else if (tag === 'circle' || tag === 'ellipse') {
+        const c = worldToLocal(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
+        attrs.cx = String(c.x); attrs.cy = String(c.y);
+    }
+
+    return { tag, attrs };
+};
+
+for (const node of topLevel) {
+    const c = convertToLocal(node);
+    if (c) elements.push(c);
+}
     // ─── 7. Создаём SVGElement ───
     const newSvg = new SVGElement(
         Date.now() + Math.random(),
@@ -14128,315 +15205,10 @@ unwrapSVGElementToVectorLayer(index) {
         return { x: wx, y: wy };
     };
     
-    // Применить localToWorld к строке d (path)
-    const transformPathD = (d) => {
-        if (!d) return d;
-        const cmds = this.parsePathCommands(d);
-        let curX = 0, curY = 0, startX = 0, startY = 0;
-        let out = '';
-        
-        for (const cmd of cmds) {
-            const { command, params, isRelative } = cmd;
-            const upper = command.toUpperCase();
-            
-            let abs = [...params];
-            if (isRelative && upper !== 'Z') {
-                for (let i = 0; i < abs.length; i += 2) {
-                    abs[i] += curX;
-                    if (i + 1 < abs.length) abs[i + 1] += curY;
-                }
-            }
-            
-            switch (upper) {
-                case 'M': {
-                    if (abs.length < 2) break;
-                    curX = abs[0]; curY = abs[1];
-                    startX = curX; startY = curY;
-                    const p = localToWorld(curX, curY);
-                    out += `M ${p.x} ${p.y} `;
-                    for (let i = 2; i < abs.length; i += 2) {
-                        if (i + 1 >= abs.length) break;
-                        curX = abs[i]; curY = abs[i+1];
-                        const pp = localToWorld(curX, curY);
-                        out += `L ${pp.x} ${pp.y} `;
-                    }
-                    break;
-                }
-                case 'L': {
-                    for (let i = 0; i < abs.length; i += 2) {
-                        if (i + 1 >= abs.length) break;
-                        curX = abs[i]; curY = abs[i+1];
-                        const p = localToWorld(curX, curY);
-                        out += `L ${p.x} ${p.y} `;
-                    }
-                    break;
-                }
-                case 'H': {
-                    for (let i = 0; i < abs.length; i++) {
-                        curX = abs[i];
-                        const p = localToWorld(curX, curY);
-                        out += `L ${p.x} ${p.y} `;
-                    }
-                    break;
-                }
-                case 'V': {
-                    for (let i = 0; i < abs.length; i++) {
-                        curY = abs[i];
-                        const p = localToWorld(curX, curY);
-                        out += `L ${p.x} ${p.y} `;
-                    }
-                    break;
-                }
-                case 'C': {
-                    for (let i = 0; i < abs.length; i += 6) {
-                        if (i + 5 >= abs.length) break;
-                        const c1 = localToWorld(abs[i], abs[i+1]);
-                        const c2 = localToWorld(abs[i+2], abs[i+3]);
-                        const p  = localToWorld(abs[i+4], abs[i+5]);
-                        out += `C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${p.x} ${p.y} `;
-                        curX = abs[i+4]; curY = abs[i+5];
-                    }
-                    break;
-                }
-                case 'Q': {
-                    for (let i = 0; i < abs.length; i += 4) {
-                        if (i + 3 >= abs.length) break;
-                        const c = localToWorld(abs[i], abs[i+1]);
-                        const p = localToWorld(abs[i+2], abs[i+3]);
-                        out += `Q ${c.x} ${c.y} ${p.x} ${p.y} `;
-                        curX = abs[i+2]; curY = abs[i+3];
-                    }
-                    break;
-                }
-                case 'S': {
-                    for (let i = 0; i < abs.length; i += 4) {
-                        if (i + 3 >= abs.length) break;
-                        const c = localToWorld(abs[i], abs[i+1]);
-                        const p = localToWorld(abs[i+2], abs[i+3]);
-                        out += `S ${c.x} ${c.y} ${p.x} ${p.y} `;
-                        curX = abs[i+2]; curY = abs[i+3];
-                    }
-                    break;
-                }
-                case 'T': {
-                    for (let i = 0; i < abs.length; i += 2) {
-                        if (i + 1 >= abs.length) break;
-                        const p = localToWorld(abs[i], abs[i+1]);
-                        out += `T ${p.x} ${p.y} `;
-                        curX = abs[i]; curY = abs[i+1];
-                    }
-                    break;
-                }
-                case 'A': {
-                    for (let i = 0; i < abs.length; i += 7) {
-                        if (i + 6 >= abs.length) break;
-                        const rx = abs[i], ry = abs[i+1], ar = abs[i+2];
-                        const laf = abs[i+3], sf = abs[i+4];
-                        const p = localToWorld(abs[i+5], abs[i+6]);
-                        // rx/ry масштабируем, угол поворота дуги — корректируем
-                        out += `A ${rx * scale} ${ry * scale} ${ar} ${laf} ${sf} ${p.x} ${p.y} `;
-                        curX = abs[i+5]; curY = abs[i+6];
-                    }
-                    break;
-                }
-                case 'Z':
-                    out += 'Z ';
-                    curX = startX; curY = startY;
-                    break;
-            }
-        }
-        return out.trim();
-    };
-    
     // ─── 1. Восстанавливаем примитивы ───
-    for (const elem of elements) {
-	if (elem.tag === 'bezier') {
-		// Безье: 4 точки + control — через localToWorld
-		this.state.bezierPoints = [];
-		this.state.bezierVectors = [];
-		
-		for (let i = 0; i < elem.points.length; i++) {
-			const pData = elem.points[i];
-			const w = localToWorld(pData.x, pData.y);
-			const point = { x: w.x, y: w.y, element: null, index: i };
-			point.element = this.createBezierPointElement(point);
-			this.vectorLayer.appendChild(point.element);
-			this.state.bezierPoints.push(point);
-		}
-		
-		// Стиль: приоритет vData → elem.style → state
-		const style = elem.style || {};
-		
-		for (const vData of elem.vectors) {
-			const wC1 = localToWorld(vData.control1.x, vData.control1.y);
-			const wC2 = localToWorld(vData.control2.x, vData.control2.y);
-			
-			const vector = {
-				from: vData.from, to: vData.to,
-				control1: { x: wC1.x, y: wC1.y, belongsTo: vData.from },
-				control2: { x: wC2.x, y: wC2.y, belongsTo: vData.to },
-				path: null, guideElements: {}
-			};
-			const from = this.state.bezierPoints[vector.from];
-			const to = this.state.bezierPoints[vector.to];
-			if (!from || !to) continue;
-			
-			vector.path = this.createBezierPath(
-				from.x, from.y,
-				vector.control1.x, vector.control1.y,
-				vector.control2.x, vector.control2.y,
-				to.x, to.y
-			);
-			
-			// ─── Стиль с fallback на elem.style и state ───
-			const stroke = vData.stroke 
-				|| (style && style.stroke) 
-				|| (typeof strokeColor !== 'undefined' ? strokeColor : '#000000');
-			const strokeWidth = vData.strokeWidth 
-				|| (style && style.strokeWidth) 
-				|| (typeof strokeWidth !== 'undefined' ? strokeWidth : 0.3);
-			const linecap = vData.strokeLinecap 
-				|| (style && style.strokeLinecap) 
-				|| 'round';
-			const linejoin = vData.strokeLinejoin 
-				|| (style && style.strokeLinejoin) 
-				|| 'round';
-			
-			vector.path.setAttribute('stroke', stroke);
-			vector.path.setAttribute('stroke-width', String(strokeWidth));
-			vector.path.setAttribute('stroke-linecap', linecap);
-			vector.path.setAttribute('stroke-linejoin', linejoin);
-			
-			this.vectorLayer.appendChild(vector.path);
-			this.state.bezierVectors.push(vector);
-		}
-		
-		// Направляющие
-		for (const v of this.state.bezierVectors) {
-			const from = this.state.bezierPoints[v.from];
-			const to = this.state.bezierPoints[v.to];
-			if (from && to) this.createVectorGuides(v, from, to);
-		}
-		
-		if (this.state.currentTool !== 'bezier-points') {
-			for (const v of this.state.bezierVectors) {
-				const ge = v.guideElements || {};
-				if (ge.line1) ge.line1.style.display = 'none';
-				if (ge.control1) ge.control1.style.display = 'none';
-				if (ge.line2) ge.line2.style.display = 'none';
-				if (ge.control2) ge.control2.style.display = 'none';
-			}
-			this.toggleBezierPoints(false);
-		}
-	}
-
-	else {
-		// ─── Обычный примитив — localToWorld к координатам ───
-		const attrs = elem.attrs || {};
-		const tag = elem.tag;
-		
-		// Приоритет: attrs (сохранённое) → глобальные (из инпута) → дефолт
-		const finalStroke = attrs.stroke 
-			|| (typeof strokeColor !== 'undefined' ? strokeColor : '#000000');
-		const finalStrokeWidth = attrs['stroke-width'] !== undefined && attrs['stroke-width'] !== ''
-			? attrs['stroke-width']
-			: (typeof strokeWidth !== 'undefined' ? strokeWidth : 0.3);
-		const finalLinecap = attrs['stroke-linecap'] || 'round';
-		const finalLinejoin = attrs['stroke-linejoin'] || 'round';
-		const finalFill = attrs.fill || 'none';
-		
-		// Применить стиль к элементу (единообразно)
-		const applyStyle = (element) => {
-			element.setAttribute('stroke', finalStroke);
-			element.setAttribute('stroke-width', String(finalStrokeWidth));
-			element.setAttribute('stroke-linecap', finalLinecap);
-			element.setAttribute('stroke-linejoin', finalLinejoin);
-			element.setAttribute('fill', finalFill);
-		};
-		
-		// Если rect/ellipse повёрнут — превращаем в path
-		const needsPathForRotation = (rot !== 0 && (tag === 'rect' || tag === 'ellipse'));
-		
-		if (needsPathForRotation) {
-			const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-			let d = '';
-			
-			if (tag === 'rect') {
-				const x = parseFloat(attrs.x) || 0;
-				const y = parseFloat(attrs.y) || 0;
-				const w = parseFloat(attrs.width) || 0;
-				const h = parseFloat(attrs.height) || 0;
-				const c1 = localToWorld(x, y);
-				const c2 = localToWorld(x + w, y);
-				const c3 = localToWorld(x + w, y + h);
-				const c4 = localToWorld(x, y + h);
-				d = `M ${c1.x} ${c1.y} L ${c2.x} ${c2.y} L ${c3.x} ${c3.y} L ${c4.x} ${c4.y} Z`;
-			} else if (tag === 'ellipse') {
-				const lcx = parseFloat(attrs.cx) || 0;
-				const lcy = parseFloat(attrs.cy) || 0;
-				const rx = (parseFloat(attrs.rx) || 0) * scale;
-				const ry = (parseFloat(attrs.ry) || 0) * scale;
-				const c = localToWorld(lcx, lcy);
-				const k = 0.5522847498;
-				d = `M ${c.x + rx} ${c.y} ` +
-					`C ${c.x + rx} ${c.y + k*ry} ${c.x + k*rx} ${c.y + ry} ${c.x} ${c.y + ry} ` +
-					`C ${c.x - k*rx} ${c.y + ry} ${c.x - rx} ${c.y + k*ry} ${c.x - rx} ${c.y} ` +
-					`C ${c.x - rx} ${c.y - k*ry} ${c.x - k*rx} ${c.y - ry} ${c.x} ${c.y - ry} ` +
-					`C ${c.x + k*rx} ${c.y - ry} ${c.x + rx} ${c.y - k*ry} ${c.x + rx} ${c.y} Z`;
-			}
-			
-			pathEl.setAttribute('d', d);
-			applyStyle(pathEl);
-			this.vectorLayer.appendChild(pathEl);
-			continue;
-		}
-		
-		const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-		
-		if (tag === 'path') {
-			const newD = transformPathD(attrs.d);
-			el.setAttribute('d', newD);
-		}
-		else if (tag === 'line') {
-			const p1 = localToWorld(parseFloat(attrs.x1) || 0, parseFloat(attrs.y1) || 0);
-			const p2 = localToWorld(parseFloat(attrs.x2) || 0, parseFloat(attrs.y2) || 0);
-			el.setAttribute('x1', p1.x);
-			el.setAttribute('y1', p1.y);
-			el.setAttribute('x2', p2.x);
-			el.setAttribute('y2', p2.y);
-		}
-		else if (tag === 'rect') {
-			const x = parseFloat(attrs.x) || 0;
-			const y = parseFloat(attrs.y) || 0;
-			const w = parseFloat(attrs.width) || 0;
-			const h = parseFloat(attrs.height) || 0;
-			const c1 = localToWorld(x, y);
-			const c2 = localToWorld(x + w, y + h);
-			el.setAttribute('x', Math.min(c1.x, c2.x));
-			el.setAttribute('y', Math.min(c1.y, c2.y));
-			el.setAttribute('width', Math.abs(c2.x - c1.x));
-			el.setAttribute('height', Math.abs(c2.y - c1.y));
-		}
-		else if (tag === 'circle') {
-			const c = localToWorld(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
-			el.setAttribute('cx', c.x);
-			el.setAttribute('cy', c.y);
-			el.setAttribute('r', (parseFloat(attrs.r) || 0) * scale);
-		}
-		else if (tag === 'ellipse') {
-			const c = localToWorld(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
-			el.setAttribute('cx', c.x);
-			el.setAttribute('cy', c.y);
-			el.setAttribute('rx', (parseFloat(attrs.rx) || 0) * scale);
-			el.setAttribute('ry', (parseFloat(attrs.ry) || 0) * scale);
-		}
-		
-		// ─── Единый стиль ───
-		applyStyle(el);
-		
-		this.vectorLayer.appendChild(el);
-	}
-    }
+for (const elem of elements) {
+    this._restoreElementToVectorLayer(elem, localToWorld, this.vectorLayer);
+}
     
     // ─── 2. Удаляем SVGElement (перенос!) ───
     svgElements.splice(index, 1);
@@ -14458,104 +15230,251 @@ unwrapSVGElementToVectorLayer(index) {
     return true;
 }
 
-vectorElementToPoints(elem) {
-    if (!elem) return [];
-    
-    // Безье — сэмплируем
+// Восстановить один элемент из SVGElement в vectorLayer (рекурсивно для групп)
+_restoreElementToVectorLayer(elem, localToWorld, parent) {
+if (elem.tag === 'group' && elem.children) {
+    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    g.setAttribute('class', 'vector-group');
+    g.setAttribute('id', 'group_' + Date.now() + '_' + Math.floor(Math.random() * 1000));
+    parent.appendChild(g);
+
+    let groupMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    if (elem.transform) {
+        const m = this.parseTransformString(elem.transform);
+        if (m) groupMatrix = m;
+    }
+
+    const combinedL2W = (lx, ly) => {
+        const p = this.applyMatrixToPoint(groupMatrix, lx, ly);
+        return localToWorld(p.x, p.y);
+    };
+
+    for (const child of elem.children) {
+        this._restoreElementToVectorLayer(child, combinedL2W, g);
+    }
+    return;
+}
+
+    // path
+    if (elem.tag === 'path' && elem.attrs && elem.attrs.d) {
+        const newD = this._transformPathWithLocalToWorld(elem.attrs.d, localToWorld);
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', newD);
+        path.setAttribute('fill', elem.attrs.fill || 'none');
+        path.setAttribute('stroke', elem.attrs.stroke || this.state.strokeColor);
+        path.setAttribute('stroke-width', elem.attrs.strokeWidth || this.state.strokeWidth);
+        path.setAttribute('stroke-linecap', elem.attrs.strokeLinecap || 'round');
+        path.setAttribute('stroke-linejoin', elem.attrs.strokeLinejoin || 'round');
+        parent.appendChild(path);
+        return;
+    }
+
+    // line / rect / circle / ellipse
+    const tag = elem.tag;
+    const attrs = elem.attrs || {};
+    if (tag === 'line') {
+        const p1 = localToWorld(parseFloat(attrs.x1) || 0, parseFloat(attrs.y1) || 0);
+        const p2 = localToWorld(parseFloat(attrs.x2) || 0, parseFloat(attrs.y2) || 0);
+        const el = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        el.setAttribute('x1', p1.x); el.setAttribute('y1', p1.y);
+        el.setAttribute('x2', p2.x); el.setAttribute('y2', p2.y);
+        el.setAttribute('stroke', attrs.stroke || this.state.strokeColor);
+        el.setAttribute('stroke-width', attrs.strokeWidth || this.state.strokeWidth);
+        parent.appendChild(el);
+        return;
+    }
+    if (tag === 'rect') {
+        const c1 = localToWorld(parseFloat(attrs.x) || 0, parseFloat(attrs.y) || 0);
+        const c2 = localToWorld((parseFloat(attrs.x) || 0) + (parseFloat(attrs.width) || 0),
+                                (parseFloat(attrs.y) || 0) + (parseFloat(attrs.height) || 0));
+        const el = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        el.setAttribute('x', Math.min(c1.x, c2.x));
+        el.setAttribute('y', Math.min(c1.y, c2.y));
+        el.setAttribute('width', Math.abs(c2.x - c1.x));
+        el.setAttribute('height', Math.abs(c2.y - c1.y));
+        el.setAttribute('stroke', attrs.stroke || this.state.strokeColor);
+        el.setAttribute('stroke-width', attrs.strokeWidth || this.state.strokeWidth);
+        parent.appendChild(el);
+        return;
+    }
+    if (tag === 'circle') {
+        const c = localToWorld(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
+        const el = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        el.setAttribute('cx', c.x);
+        el.setAttribute('cy', c.y);
+        el.setAttribute('r', parseFloat(attrs.r) || 0);
+        el.setAttribute('stroke', attrs.stroke || this.state.strokeColor);
+        el.setAttribute('stroke-width', attrs.strokeWidth || this.state.strokeWidth);
+        parent.appendChild(el);
+        return;
+    }
+    if (tag === 'ellipse') {
+        const c = localToWorld(parseFloat(attrs.cx) || 0, parseFloat(attrs.cy) || 0);
+        const el = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+        el.setAttribute('cx', c.x);
+        el.setAttribute('cy', c.y);
+        el.setAttribute('rx', parseFloat(attrs.rx) || 0);
+        el.setAttribute('ry', parseFloat(attrs.ry) || 0);
+        el.setAttribute('stroke', attrs.stroke || this.state.strokeColor);
+        el.setAttribute('stroke-width', attrs.strokeWidth || this.state.strokeWidth);
+        parent.appendChild(el);
+        return;
+    }
+
+    // bezier (если есть)
     if (elem.tag === 'bezier') {
-        const points = [];
-        for (const v of elem.vectors) {
-            const from = elem.points[v.from];
-            const to = elem.points[v.to];
-            if (!from || !to) continue;
-            
-            const N = 20;
-            for (let i = 0; i <= N; i++) {
-                if (i === 0 && points.length > 0) continue;
-                const t = i / N;
-                const p = this.evaluateCubicBezier(
-                    from.x, from.y,
-                    v.control1.x, v.control1.y,
-                    v.control2.x, v.control2.y,
-                    to.x, to.y, t
-                );
-                points.push(p);
+        // ... по старой логике (создание bezierPoints/bezierVectors)
+        // пока можно пропустить или сделать копию старой логики
+    }
+}
+
+// Пересчитать d через localToWorld
+_transformPathWithLocalToWorld(d, localToWorld) {
+    if (!d) return d;
+    const cmds = this.parsePathCommands(d);
+    let curX = 0, curY = 0, startX = 0, startY = 0;
+    let out = '';
+    for (const cmd of cmds) {
+        const upper = cmd.command.toUpperCase();
+        const isRel = cmd.command !== upper;
+        let abs = [...cmd.params];
+        if (isRel && upper !== 'Z') {
+            for (let i = 0; i < abs.length; i += 2) {
+                abs[i] += curX;
+                if (i + 1 < abs.length) abs[i + 1] += curY;
             }
         }
-        return points;
-    }
-    
-    const attrs = elem.attrs || {};
-    const tag = elem.tag;
-    
-    if (tag === 'path') {
-        const d = attrs.d;
-        if (!d) return [];
-        // Грубо: вершины M/L/C/Q (без сэмплирования кривых) — для bbox достаточно
-        const { points } = this.parsePathToPoints(d);
-        return points || [];
-    }
-    
-    if (tag === 'line') {
-        return [
-            { x: parseFloat(attrs.x1) || 0, y: parseFloat(attrs.y1) || 0 },
-            { x: parseFloat(attrs.x2) || 0, y: parseFloat(attrs.y2) || 0 }
-        ];
-    }
-    
-    if (tag === 'rect') {
-        const x = parseFloat(attrs.x) || 0;
-        const y = parseFloat(attrs.y) || 0;
-        const w = parseFloat(attrs.width) || 0;
-        const h = parseFloat(attrs.height) || 0;
-        return [
-            { x, y },
-            { x: x + w, y },
-            { x: x + w, y: y + h },
-            { x, y: y + h },
-            { x, y }
-        ];
-    }
-    
-    if (tag === 'circle') {
-        const cx = parseFloat(attrs.cx) || 0;
-        const cy = parseFloat(attrs.cy) || 0;
-        const r = parseFloat(attrs.r) || 0;
-        const pts = [];
-        const N = 60;
-        for (let i = 0; i <= N; i++) {
-            const a = (i / N) * Math.PI * 2;
-            pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+        switch (upper) {
+            case 'M':
+                for (let i = 0; i + 1 < abs.length; i += 2) {
+                    curX = abs[i]; curY = abs[i + 1];
+                    if (i === 0) { startX = curX; startY = curY; }
+                    const p = localToWorld(curX, curY);
+                    out += (i === 0 ? 'M' : 'L') + ` ${p.x} ${p.y} `;
+                }
+                break;
+            case 'L':
+                for (let i = 0; i + 1 < abs.length; i += 2) {
+                    curX = abs[i]; curY = abs[i + 1];
+                    const p = localToWorld(curX, curY);
+                    out += `L ${p.x} ${p.y} `;
+                }
+                break;
+            case 'C':
+                for (let i = 0; i + 5 < abs.length; i += 6) {
+                    const p1 = localToWorld(abs[i], abs[i + 1]);
+                    const p2 = localToWorld(abs[i + 2], abs[i + 3]);
+                    const p = localToWorld(abs[i + 4], abs[i + 5]);
+                    curX = abs[i + 4]; curY = abs[i + 5];
+                    out += `C ${p1.x} ${p1.y} ${p2.x} ${p2.y} ${p.x} ${p.y} `;
+                }
+                break;
+            case 'Q':
+                for (let i = 0; i + 3 < abs.length; i += 4) {
+                    const c = localToWorld(abs[i], abs[i + 1]);
+                    const p = localToWorld(abs[i + 2], abs[i + 3]);
+                    curX = abs[i + 2]; curY = abs[i + 3];
+                    out += `Q ${c.x} ${c.y} ${p.x} ${p.y} `;
+                }
+                break;
+            case 'Z':
+                out += 'Z ';
+                curX = startX; curY = startY;
+                break;
         }
-        return pts;
     }
-    
-    if (tag === 'ellipse') {
-        const cx = parseFloat(attrs.cx) || 0;
-        const cy = parseFloat(attrs.cy) || 0;
-        const rx = parseFloat(attrs.rx) || 0;
-        const ry = parseFloat(attrs.ry) || 0;
-        const pts = [];
-        const N = 60;
-        for (let i = 0; i <= N; i++) {
-            const a = (i / N) * Math.PI * 2;
-            pts.push({ x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry });
+    return out.trim();
+}
+
+extractPathsTreeFromSvg(element, currentTransform = '', currentStroke = null) {
+    const result = [];
+    if (!element || !element.children) return result;
+
+    for (const child of element.children) {
+        const tagName = child.tagName.toLowerCase();
+        const elementTransform = child.getAttribute('transform') || '';
+        const combinedTransform = currentTransform +
+            (currentTransform && elementTransform ? ' ' : '') +
+            elementTransform;
+
+        const ownStroke = child.getAttribute('stroke');
+        const inheritedStroke = ownStroke || currentStroke;
+
+        if (tagName === 'g') {
+            const childTree = this.extractPathsTreeFromSvg(child, combinedTransform, inheritedStroke);
+            if (childTree.length > 0) {
+                result.push({
+                    kind: 'group',
+                    transform: elementTransform,   // ← только собственный (родительский — в combined)
+                    children: childTree
+                });
+            }
+        } else if (tagName === 'path') {
+            const pathData = child.getAttribute('d');
+            if (pathData) {
+                result.push({
+                    kind: 'path',
+                    d: pathData,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
+        } else if (tagName === 'rect') {
+            const x = parseFloat(child.getAttribute('x') || 0);
+            const y = parseFloat(child.getAttribute('y') || 0);
+            const w = parseFloat(child.getAttribute('width'));
+            const h = parseFloat(child.getAttribute('height'));
+            if (w && h) {
+                result.push({
+                    kind: 'path',
+                    d: `M ${x} ${y} L ${x+w} ${y} L ${x+w} ${y+h} L ${x} ${y+h} Z`,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
+        } else if (tagName === 'line') {
+            const x1 = parseFloat(child.getAttribute('x1') || 0);
+            const y1 = parseFloat(child.getAttribute('y1') || 0);
+            const x2 = parseFloat(child.getAttribute('x2') || 0);
+            const y2 = parseFloat(child.getAttribute('y2') || 0);
+            result.push({
+                kind: 'path',
+                d: `M ${x1} ${y1} L ${x2} ${y2}`,
+                transform: combinedTransform,
+                stroke: inheritedStroke
+            });
+        } else if (tagName === 'circle') {
+            const cx = parseFloat(child.getAttribute('cx') || 0);
+            const cy = parseFloat(child.getAttribute('cy') || 0);
+            const r = parseFloat(child.getAttribute('r') || 0);
+            if (r > 0) {
+                result.push({
+                    kind: 'path',
+                    d: `M ${cx-r} ${cy} A ${r} ${r} 0 1 0 ${cx+r} ${cy} A ${r} ${r} 0 1 0 ${cx-r} ${cy} Z`,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
+        } else if (tagName === 'polyline' || tagName === 'polygon') {
+            const pointsAttr = child.getAttribute('points') || '';
+            const pts = pointsAttr.split(/[\s,]+/).filter(s => s).map(parseFloat);
+            if (pts.length >= 4) {
+                let d = `M ${pts[0]} ${pts[1]}`;
+                for (let i = 2; i + 1 < pts.length; i += 2) {
+                    d += ` L ${pts[i]} ${pts[i+1]}`;
+                }
+                if (tagName === 'polygon') d += ' Z';
+                result.push({
+                    kind: 'path',
+                    d,
+                    transform: combinedTransform,
+                    stroke: inheritedStroke
+                });
+            }
         }
-        return pts;
     }
-    
-    if (tag === 'polyline' || tag === 'polygon') {
-        const ptsStr = attrs.points || '';
-        const nums = ptsStr.trim().split(/[\s,]+/).map(Number);
-        const pts = [];
-        for (let i = 0; i < nums.length; i += 2) {
-            if (i + 1 < nums.length) pts.push({ x: nums[i], y: nums[i + 1] });
-        }
-        if (tag === 'polygon' && pts.length > 0) pts.push({ ...pts[0] });
-        return pts;
-    }
-    
-    return [];
+
+    return result;
 }
 
 importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0) {
@@ -14564,36 +15483,15 @@ importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0) {
     const svgEl = doc.querySelector('svg');
     if (!svgEl) return { elements: [], bbox: null, width: 0, height: 0 };
 
-    // ─── 1. Старый проверенный парсер ───
-    svgPaths.paths = [];                     // очистить глобальное хранилище
-    extractPathsFromSvg(svgEl, '', null);    // заполнить svgPaths.paths
-
-    if (!svgPaths.paths || svgPaths.paths.length === 0) {
-        console.warn('[import] extractPathsFromSvg не нашёл путей');
-        return { elements: [], bbox: null, width: 0, height: 0 };
-    }
-
-    // ─── 2. Конвертировать в полилинии (в координатах SVG) ───
-    const rawPolylines = convertSvgPathsToVectorPaths();
-    if (!rawPolylines || rawPolylines.length === 0) {
-        console.warn('[import] convertSvgPathsToVectorPaths не дал путей');
-        return { elements: [], bbox: null, width: 0, height: 0 };
-    }
-
-    // ─── 3. viewBox ───
+    // ─── viewBox ───
     let vbX = 0, vbY = 0, vbW = 100, vbH = 100;
     const vb = svgEl.getAttribute('viewBox');
     if (vb) {
         const p = vb.split(/[\s,]+/).map(Number);
         if (p.length >= 4) { vbX = p[0]; vbY = p[1]; vbW = p[2]; vbH = p[3]; }
-    } else {
-        // если нет viewBox — используем width/height
-        const w = parseFloat(svgEl.getAttribute('width')) || 100;
-        const h = parseFloat(svgEl.getAttribute('height')) || 100;
-        vbW = w; vbH = h;
     }
 
-    // ─── 4. preserveAspectRatio (вписывание с сохранением пропорций) ───
+    // ─── preserveAspectRatio ───
     const par = (svgEl.getAttribute('preserveAspectRatio') || 'xMidYMid meet').trim();
     const parParts = par.split(/\s+/);
     const parAlign = parParts[0] || 'xMidYMid';
@@ -14612,7 +15510,6 @@ importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0) {
         const s = (parMeet === 'slice') ? Math.max(sx, sy) : Math.min(sx, sy);
         scaleX = scaleY = s;
     }
-
     const realW = vbW * scaleX;
     const realH = vbH * scaleY;
     let alignX = 0, alignY = 0;
@@ -14621,64 +15518,126 @@ importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0) {
     if (parAlign.includes('YMid')) alignY = (targetH - realH) / 2;
     else if (parAlign.includes('YMax')) alignY = targetH - realH;
 
-    // SVG (viewBox) → мир (мм, Y вверх)
     const toWorld = (x, y) => {
         const sx = (x - vbX) * scaleX + alignX + offsetX;
         const sy = (y - vbY) * scaleY + alignY + offsetY;
         return { x: sx, y: sheetHeight - sy };
     };
 
-    // ─── 5. Перевести все полилинии в мир ───
-    const worldPolylines = [];
-    for (const poly of rawPolylines) {
-        if (!poly || poly.length < 2) continue;
-        const pts = poly.map(p => toWorld(p.x, p.y));
-        if (pts.length >= 2) worldPolylines.push(pts);
-    }
-
-    if (worldPolylines.length === 0) {
+    // ─── Дерево путей (с группами) ───
+    const tree = this.extractPathsTreeFromSvg(svgEl, '', null);
+    if (tree.length === 0) {
         return { elements: [], bbox: null, width: 0, height: 0 };
     }
 
-    // ─── 6. BBox ───
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const poly of worldPolylines) {
-        for (const p of poly) {
-            if (p.x < minX) minX = p.x;
-            if (p.y < minY) minY = p.y;
-            if (p.x > maxX) maxX = p.x;
-            if (p.y > maxY) maxY = p.y;
-        }
-    }
-    if (!isFinite(minX)) return { elements: [], bbox: null, width: 0, height: 0 };
+    // ─── Рекурсивная конвертация дерева в elements (мировые координаты) ───
+    // Каждый path → { kind:'path', points: [...] } (в мировых)
+    // Каждая группа → { kind:'group', transform, children: [...] }
+    const convertNode = (node) => {
+        if (node.kind === 'path') {
+            // Парсим d → пути точек, применяем transform, потом toWorld
+            const rawPaths = parseSvgPath(node.d);  // ← старый парсер, возвращает массив путей точек
+            if (!rawPaths || rawPaths.length === 0) return [];
 
+            const result = [];
+            for (const poly of rawPaths) {
+                let transformed = poly;
+                if (node.transform) {
+                    transformed = applyTransformationToPath(poly, node.transform);
+                }
+                const worldPoly = transformed.map(p => toWorld(p.x, p.y));
+                if (worldPoly.length >= 2) {
+                    result.push({ kind: 'path', points: worldPoly });
+                }
+            }
+            return result;
+        } else if (node.kind === 'group') {
+            const groupChildren = [];
+            for (const child of node.children) {
+                groupChildren.push(...convertNode(child));
+            }
+            if (groupChildren.length === 0) return [];
+            return [{
+                kind: 'group',
+                transform: node.transform,
+                children: groupChildren
+            }];
+        }
+        return [];
+    };
+
+    const worldElements = [];
+    for (const node of tree) {
+        worldElements.push(...convertNode(node));
+    }
+
+    if (worldElements.length === 0) {
+        return { elements: [], bbox: null, width: 0, height: 0 };
+    }
+
+    // ─── BBox ───
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const updateBBox = (node) => {
+        if (node.kind === 'path') {
+            for (const p of node.points) {
+                if (p.x < minX) minX = p.x;
+                if (p.y < minY) minY = p.y;
+                if (p.x > maxX) maxX = p.x;
+                if (p.y > maxY) maxY = p.y;
+            }
+        } else if (node.kind === 'group') {
+            for (const c of node.children) updateBBox(c);
+        }
+    };
+    for (const node of worldElements) updateBBox(node);
+
+    if (!isFinite(minX)) return { elements: [], bbox: null, width: 0, height: 0 };
     const width = maxX - minX;
     const height = maxY - minY;
     if (width <= 0 || height <= 0) return { elements: [], bbox: null, width: 0, height: 0 };
 
-    // ─── 7. В ЛОКАЛЬНЫЕ (Y вниз, от 0) — как ждёт SVGElement ───
+    // ─── world → local (Y вниз, от 0) ───
     const worldToLocal = (wx, wy) => ({ x: wx - minX, y: height - (wy - minY) });
 
-    const elements = worldPolylines.map(poly => {
-        const localPts = poly.map(p => worldToLocal(p.x, p.y));
-        let d = `M ${localPts[0].x} ${localPts[0].y}`;
-        for (let i = 1; i < localPts.length; i++) {
-            d += ` L ${localPts[i].x} ${localPts[i].y}`;
-        }
-        return {
-            tag: 'path',
-            attrs: {
-                d,
-                stroke: (this.state.strokeColor || '#000000'),
-                strokeWidth: (this.state.strokeWidth || 0.3),
-                fill: 'none',
-                strokeLinecap: 'round',
-                strokeLinejoin: 'round'
+    const convertToLocal = (node) => {
+        if (node.kind === 'path') {
+            const localPts = node.points.map(p => worldToLocal(p.x, p.y));
+            let d = `M ${localPts[0].x} ${localPts[0].y}`;
+            for (let i = 1; i < localPts.length; i++) {
+                d += ` L ${localPts[i].x} ${localPts[i].y}`;
             }
-        };
-    });
+            return {
+                tag: 'path',
+                attrs: {
+                    d,
+                    stroke: this.state.strokeColor || '#000000',
+                    strokeWidth: this.state.strokeWidth || 0.3,
+                    fill: 'none',
+                    strokeLinecap: 'round',
+                    strokeLinejoin: 'round'
+                }
+            };
+        } else if (node.kind === 'group') {
+            const localChildren = [];
+            for (const c of node.children) {
+                const lc = convertToLocal(c);
+                if (lc) localChildren.push(lc);
+            }
+            if (localChildren.length === 0) return null;
+            return { tag: 'group', children: localChildren };
+        }
+        return null;
+    };
 
-    console.log(`[import] OK: ${elements.length} путей, ${width.toFixed(1)}×${height.toFixed(1)} мм`);
+    const elements = [];
+    for (const node of worldElements) {
+        const local = convertToLocal(node);
+        if (local) elements.push(local);
+    }
+
+    if (elements.length === 0) {
+        return { elements: [], bbox: null, width: 0, height: 0 };
+    }
 
     return {
         elements,
@@ -14768,50 +15727,6 @@ function extractPathsFromSvg(element, currentTransform = '', currentStroke = nul
         }
     }
 }
-
-		function convertSvgPathsToVectorPaths() {
-			const paths = [];
-			
-			if (!svgPaths || !svgPaths.paths || svgPaths.paths.length === 0) {
-				console.warn('Нет SVG путей для конвертации');
-				return paths;
-			}
-				
-			for (let i = 0; i < svgPaths.paths.length; i++) {
-				const svgPath = svgPaths.paths[i];
-				
-				const pathData = parseSvgPath(svgPath.d);
-				
-				if (pathData && pathData.length > 0) {
-					for (const path of pathData) {
-						let transformedPath = path;
-						if (svgPath.transform) {
-							transformedPath = applyTransformationToPath(path, svgPath.transform);
-						}
-
-						const validPoints = [];
-						for (const point of transformedPath) {
-							if (typeof point.x === 'number' && !isNaN(point.x) &&
-								typeof point.y === 'number' && !isNaN(point.y)) {
-								validPoints.push({
-									x: point.x,
-									y: point.y
-								});
-							} else {
-								console.warn('🚨 Пропущена невалидная точка:', point);
-							}
-						}
-						
-						if (validPoints.length >= 2) {
-							paths.push(validPoints);
-
-						}
-					}
-				}
-			}
-			
-			return paths;
-		}
 
 function applyTransformationToPath(path, transform) {
     if (!transform || transform === '') return path;
@@ -17791,10 +18706,16 @@ async function loadFiles(files) {
             );
             
             // Сэмплируем в vectorPaths (для превью/G-code)
-newSvg.vectorPaths = parsed.elements.map(elem => {
-    const pts = ve.parsePathToPoints(elem.attrs.d).points;  // M/L — грубый парсер КОРРЕКТЕН
-    return pts.map((p, i) => ({ x: p.x, y: p.y, move: i === 0 }));
-}).filter(p => p.length >= 2);
+newSvg.vectorPaths = [];
+const collectPaths = (elem) => {
+    if (elem.tag === 'path' && elem.attrs && elem.attrs.d) {
+        const pts = ve.parsePathToPoints(elem.attrs.d).points;
+        if (pts.length >= 2) newSvg.vectorPaths.push(pts);
+    } else if (elem.tag === 'group' && elem.children) {
+        for (const c of elem.children) collectPaths(c);
+    }
+};
+for (const elem of parsed.elements) collectPaths(elem);
             
             newSvg.vectorElements = parsed.elements;
             newSvg.x = parsed.bbox.minX;
@@ -21747,62 +22668,93 @@ if (window.vectorEditor) {
 
     // ─── 2b. Обычные path/rect/circle/ellipse/line (не Безье) ───
     const vectorLayer = document.getElementById('vector-layer');
-    if (vectorLayer) {
-        vectorLayer.querySelectorAll('path, rect, circle, ellipse, line').forEach(el => {
-            // Пропускаем Безье — уже собрали в 2a
-            if (el.classList?.contains('bezier-vector')) return;
+	if (vectorLayer) {
+		// Рекурсивный обход детей vectorLayer с сохранением <g>
+const exportNode = (node, indent) => {
+    const tag = node.tagName.toLowerCase();
+    const pad = '  '.repeat(indent);
 
-            // Пропускаем вспомогательные
-            const cls = el.getAttribute('class') || '';
-            const id = el.id || '';
-            if (cls.includes('bezier-guide') ||
-                cls.includes('bezier-point') ||
-                cls.includes('bezier-control')) return;
-            if (id.includes('indicator') || id.includes('push') ||
-                id.includes('eraser') || id.includes('selection')) return;
-
-            const tag = el.tagName.toLowerCase();
-            const stroke = el.getAttribute('stroke') || 'black';
-            const fill = el.getAttribute('fill') || 'none';
-            const strokeWidth = parseFloat(el.getAttribute('stroke-width')) || 0.3;
-            const linecap = el.getAttribute('stroke-linecap') || 'round';
-            const linejoin = el.getAttribute('stroke-linejoin') || 'round';
-
-            if (tag === 'path') {
-                const d = el.getAttribute('d');
-                if (!d) return;
-                const newD = invertPathY(d, sheetHeight);
-                svgContent += `  <path d="${newD}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="${linecap}" stroke-linejoin="${linejoin}"/>\n`;
-
-            } else if (tag === 'circle') {
-                const cx = parseFloat(el.getAttribute('cx')) || 0;
-                const cy = parseFloat(el.getAttribute('cy')) || 0;
-                const r = parseFloat(el.getAttribute('r')) || 0;
-                svgContent += `  <circle cx="${cx.toFixed(3)}" cy="${(sheetHeight - cy).toFixed(3)}" r="${r.toFixed(3)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>\n`;
-
-            } else if (tag === 'ellipse') {
-                const cx = parseFloat(el.getAttribute('cx')) || 0;
-                const cy = parseFloat(el.getAttribute('cy')) || 0;
-                const rx = parseFloat(el.getAttribute('rx')) || 0;
-                const ry = parseFloat(el.getAttribute('ry')) || 0;
-                svgContent += `  <ellipse cx="${cx.toFixed(3)}" cy="${(sheetHeight - cy).toFixed(3)}" rx="${rx.toFixed(3)}" ry="${ry.toFixed(3)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>\n`;
-
-            } else if (tag === 'rect') {
-                const x = parseFloat(el.getAttribute('x')) || 0;
-                const y = parseFloat(el.getAttribute('y')) || 0;
-                const w = parseFloat(el.getAttribute('width')) || 0;
-                const h = parseFloat(el.getAttribute('height')) || 0;
-                svgContent += `  <rect x="${x.toFixed(3)}" y="${(sheetHeight - y - h).toFixed(3)}" width="${w.toFixed(3)}" height="${h.toFixed(3)}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>\n`;
-
-            } else if (tag === 'line') {
-                const x1 = parseFloat(el.getAttribute('x1')) || 0;
-                const y1 = parseFloat(el.getAttribute('y1')) || 0;
-                const x2 = parseFloat(el.getAttribute('x2')) || 0;
-                const y2 = parseFloat(el.getAttribute('y2')) || 0;
-                svgContent += `  <line x1="${x1.toFixed(3)}" y1="${(sheetHeight - y1).toFixed(3)}" x2="${x2.toFixed(3)}" y2="${(sheetHeight - y2).toFixed(3)}" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="${linecap}"/>\n`;
-            }
-        });
+    // Пропуск служебных
+    if (node.classList) {
+        if (node.classList.contains('bezier-vector')) return '';
+        if (node.classList.contains('bezier-guide-line')) return '';
+        if (node.classList.contains('bezier-point')) return '';
+        if (node.classList.contains('bezier-control-point')) return '';
+        if (node.classList.contains('multi-selection-frame')) return '';
+        if (node.id === 'selection-handles') return '';
     }
+    const id = node.id || '';
+    if (id.includes('indicator') || id.includes('push') ||
+        id.includes('eraser') || id.includes('selection')) return '';
+    const cls = node.getAttribute('class') || '';
+    if (cls.includes('bezier-guide') || cls.includes('bezier-point') ||
+        cls.includes('bezier-control')) return '';
+
+    // ═══ Группа ═══
+    if (tag === 'g') {
+        let transform = node.getAttribute('transform') || '';
+        // Инверсия Y в transform (если нужно)
+        if (typeof invertTransformY === 'function') {
+            transform = invertTransformY(transform, sheetHeight);
+        }
+        const tAttr = transform ? ` transform="${transform}"` : '';
+        let inner = '';
+        for (const child of node.children) {
+            inner += exportNode(child, indent + 1);
+        }
+        if (!inner) return '';
+        return `${pad}<g class="vector-group"${tAttr}>\n${inner}${pad}</g>\n`;
+    }
+
+    // ═══ Примитивы ═══
+    const stroke = node.getAttribute('stroke') || 'black';
+    const fill = node.getAttribute('fill') || 'none';
+    const sw = parseFloat(node.getAttribute('stroke-width')) || 0.3;
+    const linecap = node.getAttribute('stroke-linecap') || 'round';
+    const linejoin = node.getAttribute('stroke-linejoin') || 'round';
+    const transform = node.getAttribute('transform') || '';
+    const tAttr = transform ? ` transform="${transform}"` : '';
+
+    if (tag === 'path') {
+        const d = node.getAttribute('d');
+        if (!d) return '';
+        const newD = invertPathY(d, sheetHeight);
+        return `${pad}<path d="${newD}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="${linecap}" stroke-linejoin="${linejoin}"${tAttr}/>\n`;
+    }
+    if (tag === 'circle') {
+        const cx = parseFloat(node.getAttribute('cx')) || 0;
+        const cy = parseFloat(node.getAttribute('cy')) || 0;
+        const r = parseFloat(node.getAttribute('r')) || 0;
+        return `${pad}<circle cx="${cx.toFixed(3)}" cy="${(sheetHeight - cy).toFixed(3)}" r="${r.toFixed(3)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${tAttr}/>\n`;
+    }
+    if (tag === 'ellipse') {
+        const cx = parseFloat(node.getAttribute('cx')) || 0;
+        const cy = parseFloat(node.getAttribute('cy')) || 0;
+        const rx = parseFloat(node.getAttribute('rx')) || 0;
+        const ry = parseFloat(node.getAttribute('ry')) || 0;
+        return `${pad}<ellipse cx="${cx.toFixed(3)}" cy="${(sheetHeight - cy).toFixed(3)}" rx="${rx.toFixed(3)}" ry="${ry.toFixed(3)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${tAttr}/>\n`;
+    }
+    if (tag === 'rect') {
+        const x = parseFloat(node.getAttribute('x')) || 0;
+        const y = parseFloat(node.getAttribute('y')) || 0;
+        const w = parseFloat(node.getAttribute('width')) || 0;
+        const h = parseFloat(node.getAttribute('height')) || 0;
+        return `${pad}<rect x="${x.toFixed(3)}" y="${(sheetHeight - y - h).toFixed(3)}" width="${w.toFixed(3)}" height="${h.toFixed(3)}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"${tAttr}/>\n`;
+    }
+    if (tag === 'line') {
+        const x1 = parseFloat(node.getAttribute('x1')) || 0;
+        const y1 = parseFloat(node.getAttribute('y1')) || 0;
+        const x2 = parseFloat(node.getAttribute('x2')) || 0;
+        const y2 = parseFloat(node.getAttribute('y2')) || 0;
+        return `${pad}<line x1="${x1.toFixed(3)}" y1="${(sheetHeight - y1).toFixed(3)}" x2="${x2.toFixed(3)}" y2="${(sheetHeight - y2).toFixed(3)}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="${linecap}"${tAttr}/>\n`;
+    }
+    return '';
+};
+		for (const child of vectorLayer.children) {
+			svgContent += exportNode(child, 2);
+		}
+	}
+
 }
 
         svgContent += '</svg>';
