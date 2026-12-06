@@ -480,18 +480,19 @@ button:hover {
 }
 
 .properties-panel {
-	top: 115px;
+	top: 100px;
 	right: 46px;
 	float: right;
 	position: fixed;
 	background: rgba(44, 44, 44, 0.95);
-	padding: 10px;
-	border-radius: 6px;
+	padding: 5px;
+	border-radius: 7px;
 	border: 1px solid #555;
 	box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-	width: 206px;
+	width: 230px;
 	z-index: 100;
-	display: none;
+	max-height: calc(100vh - 185px);
+	overflow: auto;
 }
 
 .text-input-overlay {
