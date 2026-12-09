@@ -17295,14 +17295,15 @@ getPageRange() {
 // Заменяет generatePaths() по смыслу.
 async generatePathsForPage() {
     this.paths = [];
+    const normalizedText = (this.text || '').replace(/\t/g, '    ');
     const scale = this.fontSize / 1000;
     const lineHeight = this.lineSpacing;
-    
-    let lineItems;   // массив { text, isParagraphEnd }
+
+    let lineItems;
     if (this.maxWidth && this.maxWidth > 0) {
-        lineItems = this.wrapText(this.text, this.maxWidth);
+        lineItems = this.wrapText(normalizedText, this.maxWidth);
     } else {
-        lineItems = this.text.split('\n').map(t => ({ text: t, isParagraphEnd: true }));
+        lineItems = normalizedText.split('\n').map(t => ({ text: t, isParagraphEnd: true }));
     }
     
     const { start, end } = this.getPageRange();
@@ -17358,37 +17359,37 @@ while (charIndex < line.length) {
     }
     
     // ─── Если лигатура не найдена — обычный символ ───
-if (!ligaturePath) {
-    const char = line[charIndex];
-    ligatureText = char;
-    ligaturePath = this.font.getGlyphPath(char);   // может быть null (пробел)
-    ligatureWidth = this.font.getGlyphWidth(char); // ← ВСЕГДА присваиваем (500 для пробела)
-}
-    
-    // ─── Рисуем ───
-    if (ligaturePath) {
-        try {
-            const coordinates = this.font.parsePathToCoordinates(ligaturePath, scale);
-            if (coordinates.length > 0) {
-                const charPaths = this.coordinatesToPaths(
-                    coordinates, currentX, baselineY, true
-                );
-                this.paths.push(...charPaths);
-            }
-        } catch (error) {
-            console.warn(`Ошибка парсинга '${ligatureText}':`, error);
-        }
-    }
-    
-    // ─── Сдвиг ───
-    currentX += ligatureWidth * scale;
-    
-    // Доп. сдвиг после пробела (только если это одиночный пробел)
-    if (ligatureText === ' ' && extraPerSpace > 0) currentX += extraPerSpace;
-    
-    // Сдвиг индекса на длину лигатуры
-    charIndex += ligatureText ? ligatureText.length : 1;
-}
+	if (!ligaturePath) {
+		const char = line[charIndex];
+		ligatureText = char;
+		ligaturePath = this.font.getGlyphPath(char);   // может быть null (пробел)
+		ligatureWidth = this.font.getGlyphWidth(char); // ← ВСЕГДА присваиваем (500 для пробела)
+	}
+		
+		// ─── Рисуем ───
+		if (ligaturePath) {
+			try {
+				const coordinates = this.font.parsePathToCoordinates(ligaturePath, scale);
+				if (coordinates.length > 0) {
+					const charPaths = this.coordinatesToPaths(
+						coordinates, currentX, baselineY, true
+					);
+					this.paths.push(...charPaths);
+				}
+			} catch (error) {
+				console.warn(`Ошибка парсинга '${ligatureText}':`, error);
+			}
+		}
+		
+		// ─── Сдвиг ───
+		currentX += ligatureWidth * scale;
+		
+		// Доп. сдвиг после пробела (только если это одиночный пробел)
+		if (ligatureText === ' ' && extraPerSpace > 0) currentX += extraPerSpace;
+		
+		// Сдвиг индекса на длину лигатуры
+		charIndex += ligatureText ? ligatureText.length : 1;
+	}
     }
     
     this.paths = this.paths.filter(path => path.length > 1);
@@ -17442,6 +17443,7 @@ if (!ligaturePath) {
     
     // Перенос текста по словам
 wrapText(text, maxWidth) {
+	text = (text || '').replace(/\t/g, '    ');
     const scale = this.fontSize / 1000;
     
     const measureLineWidth = (line) => {
@@ -17553,11 +17555,12 @@ coordinatesToPaths(coordinates, offsetX, offsetY, mirrorY = false) {
 }
 
 getBoundingBox() {
+    const normalizedText = (this.text || '').replace(/\t/g, '    ');
     let lineItems;
     if (this.maxWidth && this.maxWidth > 0) {
-        lineItems = this.wrapText(this.text, this.maxWidth);
+        lineItems = this.wrapText(normalizedText, this.maxWidth);
     } else {
-        lineItems = this.text.split('\n').map(t => ({ text: t, isParagraphEnd: true }));
+        lineItems = normalizedText.split('\n').map(t => ({ text: t, isParagraphEnd: true }));
     }
     
     const { start, end } = this.getPageRange();
@@ -19775,6 +19778,7 @@ function setupSizeInputs() {
         wEl.value = (h / ratio).toFixed(1);
     });
 }
+
 function handleKeyDown(event) {
     // Если открыто окно ввода текста - не обрабатываем клавиши
     if (isAddingText) {
@@ -20789,19 +20793,28 @@ function handleCanvasClick(event) {
 }
 
 function handleTextInputKeydown(event) {
-	if (event.key === 'Enter' && event.ctrlKey) {
-		event.preventDefault();
-		finishTextInput();
-	} else if (event.key === 'Escape') {
-		cancelTextInput();
-	}
+    if (event.key === 'Tab') {
+        event.preventDefault();
+        const ta = event.target;
+        const start = ta.selectionStart;
+        const end = ta.selectionEnd;
+        ta.value = ta.value.substring(0, start) + '\t' + ta.value.substring(end);
+        ta.selectionStart = ta.selectionEnd = start + 1;
+        return;
+    }
+    if (event.key === 'Enter' && event.ctrlKey) {
+        event.preventDefault();
+        finishTextInput();
+    } else if (event.key === 'Escape') {
+        cancelTextInput();
+    }
 }
 
 function finishTextInput() {
-    const text = textInput.value.trim();
+    const text = textInput.value;
     const index = parseInt(textInput.dataset.index);
     
-    if (!text) {
+    if (!text.trim()) {
         cancelTextInput();
         return;
     }
