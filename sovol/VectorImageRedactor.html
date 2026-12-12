@@ -996,7 +996,11 @@ input[type="range"] {
                     <input style="display: none;" type="file" id="gcodeUpload" accept=".gcode,.nc,.ngc,.txt">
                     <button id="loadGcodeBtn">Загрузить G-code как SVG</button>
                 </div>
-                <label for="fontSelect">Шрифт:</label>
+                
+				<div class="addbuton" style="margin-top: 0px; margin-bottom: 0px;"><label for="fontSelect" style="">Шрифт:</label>
+					<button id="deleteCurrentFontBtn" style="width: auto; padding: 0 10px; /*! height: 28px; */ font-size: 12px; background: #6c757d;margin-bottom: 5px;" title="Удалить текущий шрифт из памяти">🗑 Текущий</button>
+					<button id="clearAllFontsBtn" style="width: auto; padding: 0 10px; /*! height: 28px; */ font-size: 12px; background: #6c757d;margin-bottom: 5px;" title="Удалить все шрифты из памяти">🗑 Все</button>
+				</div>
                 <div class="custom-select-container">
                     <select id="fontSelect" class="custom-select">
                         <option value="">-- Выберите шрифт --</option>
@@ -1006,6 +1010,7 @@ input[type="range"] {
                     </div>
                     <div class="select-options" id="fontSelectOptions"></div>
                 </div>
+
                 <label for="fontSize">Размер шрифта (мм):</label>
                 <input type="number" id="fontSize" value="10" min="1" max="100">
             </div>
@@ -1355,7 +1360,8 @@ input[type="range"] {
         Авто
     </label>
 </div>
-
+	<label for="elementSpaceWidth">Ширина пробела: <span id="elementSpaceWidthValue">1.0</span></label>
+	<input type="range" id="elementSpaceWidth" min="0.3" max="3" step="0.1" value="1">
     <label for="elementPage">Страница:</label>
     <input type="number" id="elementPage" min="1" step="1" value="1">
     <div style="font-size: 11px; color: #aaa; margin-top: -5px; margin-bottom: 8px;" id="elementPageInfo"></div>
@@ -14721,8 +14727,8 @@ toggleBezierPoints(show) {
     });
 }
        
-clearVectors() {
-    if (!confirm('Удалить все векторы?')) return;
+async clearVectors() {
+    if (!await showConfirm('Удалить все векторы?', 'Удалить', 'Отмена')) return;
     
     // Удаляем все векторы Безье (и вспомогательные элементы)
     document.querySelectorAll('.bezier-vector, .bezier-guide-line, .bezier-control-point, .bezier-point').forEach(el => {
@@ -15388,11 +15394,13 @@ _transformPathWithLocalToWorld(d, localToWorld) {
     return out.trim();
 }
 
-extractPathsTreeFromSvg(element, currentTransform = '', currentStroke = null) {
+extractPathsTreeFromSvg(element, currentTransform = '', currentStroke = null, skipIds) {
     const result = [];
     if (!element || !element.children) return result;
 
     for (const child of element.children) {
+    const id = child.getAttribute && child.getAttribute('id') || '';
+	if (id && skipIds.has(id)) continue;
         const tagName = child.tagName.toLowerCase();
         const elementTransform = child.getAttribute('transform') || '';
         const combinedTransform = currentTransform +
@@ -15479,7 +15487,7 @@ extractPathsTreeFromSvg(element, currentTransform = '', currentStroke = null) {
     return result;
 }
 
-importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0) {
+importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0, skipIds = new Set()) {
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgContent, 'image/svg+xml');
     const svgEl = doc.querySelector('svg');
@@ -15527,7 +15535,7 @@ importSvgToVectorLayer(svgContent, offsetX = 0, offsetY = 0) {
     };
 
     // ─── Дерево путей (с группами) ───
-    const tree = this.extractPathsTreeFromSvg(svgEl, '', null);
+    const tree = this.extractPathsTreeFromSvg(svgEl, '', null, skipIds);
     if (tree.length === 0) {
         return { elements: [], bbox: null, width: 0, height: 0 };
     }
@@ -17266,6 +17274,7 @@ constructor(id, text, font, fontSize, x, y, maxWidth = null, sheetHeight = 297, 
     this.sheetHeight = sheetHeight;
     this.page = page;
 	this.align = align;
+	this.spaceWidthMultiplier = 1.0;
     this.lineSpacingAuto = lineSpacingAuto;   // true = авто (1.2 × fontSize)
     this.lineSpacing = lineSpacingAuto
         ? fontSize * 1.2
@@ -17316,8 +17325,8 @@ async generatePathsForPage() {
         const lineIndexFromStart = lineIndex - start;
         const baselineY = this.fontSize + lineIndexFromStart * lineHeight;
         
-        let lineWidth = 0;
-        for (const ch of line) lineWidth += this.font.getGlyphWidth(ch) * scale;
+		let lineWidth = 0;
+		for (const ch of line) lineWidth += this.font.getGlyphWidth(ch) * scale * (ch === ' ' ? this.spaceWidthMultiplier : 1);
         
         let startX = 0;
         if (maxW > 0) {
@@ -17382,7 +17391,7 @@ while (charIndex < line.length) {
 		}
 		
 		// ─── Сдвиг ───
-		currentX += ligatureWidth * scale;
+		currentX += ligatureWidth * scale * (ligatureText === ' ' ? this.spaceWidthMultiplier : 1);
 		
 		// Доп. сдвиг после пробела (только если это одиночный пробел)
 		if (ligatureText === ' ' && extraPerSpace > 0) currentX += extraPerSpace;
@@ -17446,13 +17455,13 @@ wrapText(text, maxWidth) {
 	text = (text || '').replace(/\t/g, '    ');
     const scale = this.fontSize / 1000;
     
-    const measureLineWidth = (line) => {
-        let width = 0;
-        for (let char of line) {
-            width += this.font.getGlyphWidth(char) * scale;
-        }
-        return width;
-    };
+	const measureLineWidth = (line) => {
+		let width = 0;
+		for (let char of line) {
+			width += this.font.getGlyphWidth(char) * scale * (char === ' ' ? this.spaceWidthMultiplier : 1);
+		}
+		return width;
+	};
     
     const result = [];   // { text, isParagraphEnd }
     const originalLines = text.split('\n');
@@ -17573,7 +17582,7 @@ getBoundingBox() {
     let maxLineWidth = 0;
     for (const line of pageLines) {
         let lineWidth = 0;
-        for (const ch of line) lineWidth += this.font.getGlyphWidth(ch) * scale;
+        for (const ch of line) lineWidth += this.font.getGlyphWidth(ch) * scale * (ch === ' ' ? this.spaceWidthMultiplier : 1);
         maxLineWidth = Math.max(maxLineWidth, lineWidth);
     }
     
@@ -18340,7 +18349,7 @@ async function init() {
 	updatePenCrosshair();
 	updateDeleteButtonsVisibility();
 	updateStatus('Загрузите SVG шрифты для начала работы', 'success');
-	
+	await loadFontsFromDB();
 	loadLastFont();
 	checkQRLibrary();
 	vectorEditor = new VectorEditor();
@@ -18647,7 +18656,100 @@ function updateCanvasSize() {
     updateVectorCanvasSize();
     drawScene();
 }
-        
+
+const FontsDB = {
+    db: null,
+    dbName: 'VectorEditorFonts',
+    storeName: 'fonts',
+
+    async open() {
+        if (this.db) return this.db;
+        return new Promise((resolve, reject) => {
+            const req = indexedDB.open(this.dbName, 1);
+            req.onupgradeneeded = (e) => {
+                const db = e.target.result;
+                if (!db.objectStoreNames.contains(this.storeName)) {
+                    db.createObjectStore(this.storeName, { keyPath: 'name' });
+                }
+            };
+            req.onsuccess = (e) => { this.db = e.target.result; resolve(this.db); };
+            req.onerror = (e) => reject(e.target.error);
+        });
+    },
+
+    async save(name, svgContent, previewImage) {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(this.storeName, 'readwrite');
+            tx.objectStore(this.storeName).put({ name, svgContent, previewImage: previewImage || null });
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e.target.error);
+        });
+    },
+
+    async getAll() {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(this.storeName, 'readonly');
+            const req = tx.objectStore(this.storeName).getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = (e) => reject(e.target.error);
+        });
+    },
+
+    async delete(name) {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(this.storeName, 'readwrite');
+            tx.objectStore(this.storeName).delete(name);
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e.target.error);
+        });
+    },
+
+    async clear() {
+        const db = await this.open();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(this.storeName, 'readwrite');
+            tx.objectStore(this.storeName).clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e.target.error);
+        });
+    }
+};
+
+async function loadFontsFromDB() {
+    try {
+        const saved = await FontsDB.getAll();
+        for (const f of saved) {
+            try {
+                const font = new GOSTSVGFont(f.svgContent, f.name);
+                if (font.glyphs.size > 0) {
+                    fonts.push({
+                        name: f.name,
+                        path: f.name + '.svg',
+                        instance: font,
+                        previewImage: f.previewImage || null
+                    });
+                    const option = document.createElement('option');
+                    option.value = f.name + '.svg';
+                    option.textContent = f.name;
+                    if (f.previewImage) option.dataset.preview = f.previewImage;
+                    fontSelect.appendChild(option);
+                }
+            } catch (e) {
+                console.warn('Ошибка восстановления шрифта', f.name, e);
+            }
+        }
+        if (fonts.length > 0) {
+            updateFontSelectPreviews();
+            updateStatus(`Восстановлено шрифтов: ${fonts.length}`, 'success');
+        }
+    } catch (e) {
+        console.warn('IndexedDB недоступен', e);
+    }
+}
+
 async function loadFiles(files) {
     if (files.length === 0) {
         updateStatus('Выберите файлы', 'error');
@@ -18673,18 +18775,40 @@ async function loadFiles(files) {
                         const font = new GOSTSVGFont(svgContent, fontName);
                         
                         if (font.glyphs.size > 0) {
-                            const previewImage = await createFontPreviewImage(font, fontName);
+							let finalFontName = fontName;
+							const existingIdx = fonts.findIndex(f => f.name === fontName);
+							if (existingIdx !== -1) {
+							const replace = await showConfirm(
+								`Шрифт с именем "${fontName}" уже загружен.\nЧто сделать?`,
+								'Заменить',
+								`Добавить как "${fontName} (2)"`
+							);
+								if (replace) {
+									// Удалить старый из IndexedDB и fonts
+									await FontsDB.delete(fonts[existingIdx].name);
+									const oldPath = fonts[existingIdx].path;
+									fonts.splice(existingIdx, 1);
+									const oldOpt = Array.from(fontSelect.options).find(o => o.value === oldPath);
+									if (oldOpt) oldOpt.remove();
+								} else {
+									// Найти свободный суффикс
+									let suffix = 2;
+									while (fonts.find(f => f.name === `${fontName} (${suffix})`)) suffix++;
+									finalFontName = `${fontName} (${suffix})`;
+								}
+							}
+                            const previewImage = await createFontPreviewImage(font, finalFontName);
                             
                             fonts.push({
-                                name: fontName,
-                                path: file.name,
+                                name: finalFontName,
+                                path: finalFontName + '.svg',
                                 instance: font,
                                 previewImage: previewImage
                             });
-
+							await FontsDB.save(finalFontName, svgContent, previewImage);
                             const option = document.createElement('option');
-                            option.value = file.name;
-                            option.textContent = fontName;
+                            option.value = finalFontName + '.svg';
+                            option.textContent = finalFontName;
                             if (previewImage) option.dataset.preview = previewImage;
                             
                             fontSelect.appendChild(option);
@@ -18693,13 +18817,43 @@ async function loadFiles(files) {
                             errors++;
                         }
 } else {
-    // SVG — разбор в структуру + обёртка
+
+    // Проверяем metadata редактора
+	const restored = await restoreFromEditorData(svgContent);
+	let skipIds = new Set();
+if (restored) {
+    // 1. QR — всегда восстанавливаем
+    for (const el of restored.qrElements) {
+        qrElements.push(el);
+        skipIds.add('qr_' + el.id);
+    }
+
+    // 2. Текст — если шрифт есть; иначе спрашиваем
+    if (restored.missingFonts.length > 0) {
+        const list = restored.missingFonts.join(', ');
+		const ok = await showConfirm(
+			`Для восстановления редактируемости текста нужны шрифты:\n${list}`,
+			'Загрузить как SVG',
+			'Отмена'
+		);
+        if (!ok) {
+            updateStatus('Загрузка отменена. Сначала загрузите шрифты: ' + list, 'warning');
+            return;
+        }
+        // ОК — текст НЕ восстанавливаем, идёт как SVG
+    } else {
+        // Шрифты есть — восстанавливаем текст
+        for (const el of restored.textElements) {
+            textElements.push(el);
+            skipIds.add('text_' + el.id);
+        }
+    }
+}
+// SVG — разбор в структуру + обёртка
     if (window.vectorEditor) {
         const ve = window.vectorEditor;
-        
         // 1. Разбор в структуру (не в vectorLayer!)
-        const parsed = ve.importSvgToVectorLayer(svgContent, 0, 0);
-        
+        const parsed = ve.importSvgToVectorLayer(svgContent, 0, 0, skipIds);
         if (parsed.elements.length > 0) {
             // 2. Создаём SVGElement напрямую из структуры
             const newSvg = new SVGElement(
@@ -18709,18 +18863,17 @@ async function loadFiles(files) {
                 parsed.width, parsed.height,
                 file.name
             );
-            
             // Сэмплируем в vectorPaths (для превью/G-code)
-newSvg.vectorPaths = [];
-const collectPaths = (elem) => {
-    if (elem.tag === 'path' && elem.attrs && elem.attrs.d) {
-        const pts = ve.parsePathToPoints(elem.attrs.d).points;
-        if (pts.length >= 2) newSvg.vectorPaths.push(pts);
-    } else if (elem.tag === 'group' && elem.children) {
-        for (const c of elem.children) collectPaths(c);
-    }
-};
-for (const elem of parsed.elements) collectPaths(elem);
+			newSvg.vectorPaths = [];
+			const collectPaths = (elem) => {
+				if (elem.tag === 'path' && elem.attrs && elem.attrs.d) {
+					const pts = ve.parsePathToPoints(elem.attrs.d).points;
+					if (pts.length >= 2) newSvg.vectorPaths.push(pts);
+				} else if (elem.tag === 'group' && elem.children) {
+					for (const c of elem.children) collectPaths(c);
+				}
+			};
+			for (const elem of parsed.elements) collectPaths(elem);
             
             newSvg.vectorElements = parsed.elements;
             newSvg.x = parsed.bbox.minX;
@@ -18733,7 +18886,7 @@ for (const elem of parsed.elements) collectPaths(elem);
             newSvg.scale = 1.0;
             newSvg.rotation = 0;
             newSvg.sourceType = 'svg';
-            newSvg._fromVectorLayer = true;  // ← помечаем, что можно редактировать
+            newSvg._fromVectorLayer = true; 
             
             newSvg.createPreviewImageFromPaths();
             
@@ -18755,9 +18908,15 @@ for (const elem of parsed.elements) collectPaths(elem);
             ve.saveSnapshot();
             
             updateStatus(`SVG "${file.name}": ${parsed.width.toFixed(1)}×${parsed.height.toFixed(1)}мм`, 'success');
-        } else {
-            errors++;
-        }
+} else {
+    // Пустой результат не ошибка, если уже восстановлены текст или QR
+    if (restored && (restored.textElements.length > 0 || restored.qrElements.length > 0)) {
+        // уже восстановлено из metadata — не ошибка
+    } else {
+        console.error('Нет элементов в SVG:', file.name);
+        errors++;
+    }
+}
     }
 }
                     
@@ -18790,12 +18949,25 @@ for (const elem of parsed.elements) collectPaths(elem);
             }
         }
         
-        if (svgsLoaded > 0) {
-            updateSVGElementsList();
-            drawScene();
+		if (svgsLoaded > 0 || textElements.length > 0 || qrElements.length > 0) {
+			updateTextElementsList();
+			updateSVGElementsList();
+			updateQRElementsList();
+			updateElementProperties();
+			updateDeleteButtonsVisibility();
+			drawScene();
 			immediateCalculateEstimatedTime();
-        }
-        
+		}
+		if (fontsLoaded > 0 && textElements.length > 0) {
+			for (const el of textElements) {
+				// Обновить ссылку на шрифт по имени
+				const matchingFont = fonts.find(f => f.name === (el.font?.fontName || ''));
+				if (matchingFont) el.font = matchingFont.instance;
+				await el.generatePathsForPage();
+			}
+			drawScene();
+			immediateCalculateEstimatedTime();
+		}
         let statusMessage = '';
         if (fontsLoaded > 0) statusMessage += `Шрифтов: ${fontsLoaded}. `;
         if (svgsLoaded > 0) statusMessage += `SVG: ${svgsLoaded}. `;
@@ -19412,7 +19584,56 @@ function setupEventListeners() {
 				setZoom(1.0);
 			}
 		});
-		// Кнопки режимов
+
+		const swInput = document.getElementById('elementSpaceWidth');
+		const swValue = document.getElementById('elementSpaceWidthValue');
+		if (swInput && swValue) {
+			swInput.addEventListener('input', () => {
+				swValue.textContent = parseFloat(swInput.value).toFixed(1);
+			});
+		}
+		// Кнопки шрифта
+		document.getElementById('deleteCurrentFontBtn')?.addEventListener('click', async () => {
+			const fontPath = fontSelect.value;
+			if (!fontPath) {
+				updateStatus('Шрифт не выбран', 'warning');
+				return;
+			}
+			const font = fonts.find(f => f.path === fontPath);
+			if (!font) return;
+			if (!await showConfirm(`Удалить шрифт "${font.name}" из памяти браузера?`, 'Удалить', 'Отмена')) return;
+
+			try {
+				await FontsDB.delete(font.name);
+				const idx = fonts.indexOf(font);
+				if (idx !== -1) fonts.splice(idx, 1);
+				// Удалить option
+				const opt = Array.from(fontSelect.options).find(o => o.value === fontPath);
+				if (opt) opt.remove();
+				updateFontSelectPreviews();
+				updateStatus(`Шрифт "${font.name}" удалён`, 'success');
+			} catch (e) {
+				updateStatus('Ошибка удаления: ' + e.message, 'error');
+			}
+		});
+
+		document.getElementById('clearAllFontsBtn')?.addEventListener('click', async () => {
+			if (fonts.length === 0) {
+				updateStatus('Нет шрифтов', 'warning');
+				return;
+			}
+			if (!await showConfirm(`Удалить ВСЕ шрифты из памяти браузера (${fonts.length})?`, 'Удалить', 'Отмена')) return;
+
+			try {
+				await FontsDB.clear();
+				fonts.length = 0;
+				while (fontSelect.options.length > 1) fontSelect.remove(1);
+				updateFontSelectPreviews();
+				updateStatus('Все шрифты удалены', 'success');
+			} catch (e) {
+				updateStatus('Ошибка удаления: ' + e.message, 'error');
+			}
+		});		// Кнопки режимов
 		const modePlotterBtn = document.getElementById('modePlotterBtn');
 		const modeVectorBtn = document.getElementById('modeVectorBtn');
 
@@ -20629,6 +20850,56 @@ function showHelp() {
     updateStatus('Справка показана', 'success');
 }
 
+function showConfirm(message, okText = 'ОК', cancelText = 'Отмена') {
+    return new Promise((resolve) => {
+        const overlay = document.createElement('div');
+        overlay.style.cssText = `
+            position: fixed; inset: 0; background: rgba(0,0,0,0.5);
+            display: flex; align-items: center; justify-content: center;
+            z-index: 100000;
+        `;
+
+        const box = document.createElement('div');
+        box.style.cssText = `
+            background: #333; color: white; padding: 20px; border-radius: 8px;
+            max-width: 420px; width: 90%; border: 1px solid #555;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+        `;
+
+        const msg = document.createElement('div');
+        msg.style.cssText = 'margin-bottom: 16px; font-size: 14px; line-height: 1.4; white-space: pre-wrap;';
+        msg.textContent = message;
+
+        const buttons = document.createElement('div');
+        buttons.style.cssText = 'display: flex; justify-content: flex-end; gap: 10px;';
+
+        const btnCancel = document.createElement('button');
+        btnCancel.textContent = cancelText;
+        btnCancel.style.cssText = 'background: #6c757d; width: auto; padding: 8px 16px; margin: 0;';
+        btnCancel.onclick = () => { overlay.remove(); resolve(false); };
+
+        const btnOk = document.createElement('button');
+        btnOk.textContent = okText;
+        btnOk.style.cssText = 'background: #28a745; width: auto; padding: 8px 16px; margin: 0;';
+        btnOk.onclick = () => { overlay.remove(); resolve(true); };
+
+        buttons.appendChild(btnOk);
+		buttons.appendChild(btnCancel);
+        
+        box.appendChild(msg);
+        box.appendChild(buttons);
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+
+        // Enter = OK, Escape = Cancel
+        const onKey = (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); overlay.remove(); document.removeEventListener('keydown', onKey); resolve(true); }
+            else if (e.key === 'Escape') { e.preventDefault(); overlay.remove(); document.removeEventListener('keydown', onKey); resolve(false); }
+        };
+        document.addEventListener('keydown', onKey);
+    });
+}
+
 function moveSelectedElement(deltaX, deltaY) {
     if (isSVGSelected && selectedSVGIndex !== -1) {
         const element = svgElements[selectedSVGIndex];
@@ -21319,6 +21590,10 @@ function updateElementProperties() {
 		}
 		if (lsAutoInput) {
 			lsAutoInput.checked = element.lineSpacingAuto;
+			const swIn = document.getElementById('elementSpaceWidth');
+			const swVal = document.getElementById('elementSpaceWidthValue');
+			if (swIn) swIn.value = element.spaceWidthMultiplier || 1.0;
+			if (swVal) swVal.textContent = (element.spaceWidthMultiplier || 1.0).toFixed(1);
 		}
 		const textSheetContainer = document.getElementById('textSheetContainer');
 		if (textSheetContainer) textSheetContainer.style.display = 'block';
@@ -21731,7 +22006,7 @@ async function updateSelectedElement() {
             const newLineSpacingAuto = lsAutoEl ? lsAutoEl.checked : element.lineSpacingAuto;
             const newLineSpacing = lsEl && lsEl.value !== '' ? parseFloat(lsEl.value) : element.lineSpacing;
             const newAlign = alignEl ? alignEl.value : (element.align || 'left');
-
+			const newSpaceWidth = parseFloat(document.getElementById('elementSpaceWidth')?.value) || 1.0;
             const selectedFont = newFontPath ? fonts.find(f => f.path === newFontPath) : null;
             const fontChanged = !!(selectedFont && selectedFont.instance !== element.font);
             const sizeChanged = !isNaN(newFontSize) && newFontSize !== element.fontSize;
@@ -21740,7 +22015,7 @@ async function updateSelectedElement() {
             const sheetChanged = (newSheetHeight !== element.sheetHeight);
             const lineSpacingChanged = (newLineSpacing !== element.lineSpacing);
             const alignChanged = (newAlign !== element.align);
-
+			const spaceChanged = (newSpaceWidth !== element.spaceWidthMultiplier);
             if (fontChanged) element.font = selectedFont.instance;
             if (!isNaN(newFontSize) && newFontSize > 0) element.fontSize = newFontSize;
             element.maxWidth = newMaxWidth;
@@ -21750,6 +22025,7 @@ async function updateSelectedElement() {
             if (!isNaN(newY)) element.y = newY;
             if (!isNaN(newRotation)) element.rotation = newRotation;
             element.align = newAlign;
+			element.spaceWidthMultiplier = newSpaceWidth;
             element.lineSpacingAuto = newLineSpacingAuto;
             if (newLineSpacingAuto) {
                 element.lineSpacing = element.fontSize * 1.2;
@@ -21757,9 +22033,9 @@ async function updateSelectedElement() {
                 element.lineSpacing = newLineSpacing;
             }
 
-            if (fontChanged || sizeChanged || widthChanged || pageChanged || sheetChanged || lineSpacingChanged || alignChanged) {
-                await element.generatePathsForPage();
-            }
+			if (fontChanged || sizeChanged || widthChanged || pageChanged || sheetChanged || lineSpacingChanged || alignChanged || spaceChanged) {
+				await element.generatePathsForPage();
+			}
 
             const ptLabel = document.getElementById('elementFontSizePt');
             if (ptLabel) {
@@ -22294,7 +22570,7 @@ function drawTextElement(element, isSelected) {
     // Текст
     const paths = element.getDisplayPaths();
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1;
+    ctx.lineWidth = Math.max(0.5, 0.3 * scaleFactor);
     
     for (const path of paths) {
         if (path.length < 2) continue;
@@ -22356,7 +22632,7 @@ function drawSVGElement(element, isSelected) {
     const paths = element.getDisplayPaths();
     
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1;
+	ctx.lineWidth = Math.max(0.5, 0.3 * scaleFactor);
     
     for (const path of paths) {
         if (path.length < 2) continue;
@@ -22417,7 +22693,7 @@ function drawQRElement(element, isSelected) {
     const paths = element.getGcodePaths();
     
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1;
+    ctx.lineWidth = Math.max(0.5, 0.3 * scaleFactor);
     
     for (const path of paths) {
         if (path.length < 2) continue;
@@ -22572,6 +22848,136 @@ function invertPathY(d, sheetHeight) {
     return result.trim();
 }
 
+function serializeEditorData() {
+    const esc = (s) => String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+    let xml = '<metadata id="editor-data"><elements>\n';
+
+    for (const el of textElements) {
+        xml += `  <element id="${esc('text_' + el.id)}" type="text"`;
+        xml += ` x="${esc(el.x)}" y="${esc(el.y)}"`;
+        xml += ` text="${esc(btoa(unescape(encodeURIComponent(el.text))))}"`;
+        xml += ` font="${esc(el.font && el.font.fontName ? el.font.fontName : '')}"`;
+        xml += ` fontSize="${esc(el.fontSize)}"`;
+        xml += ` maxWidth="${esc(el.maxWidth || 0)}"`;
+        xml += ` sheetHeight="${esc(el.sheetHeight || 297)}"`;
+        xml += ` align="${esc(el.align || 'left')}"`;
+        xml += ` lineSpacing="${esc(el.lineSpacing)}"`;
+        xml += ` lineSpacingAuto="${el.lineSpacingAuto ? 1 : 0}"`;
+        xml += ` page="${esc(el.page || 0)}"`;
+        xml += ` rotation="${esc(el.rotation)}"`;
+		xml += ` spaceWidth="${esc(el.spaceWidthMultiplier || 1)}"`;
+        xml += `/>\n`;
+    }
+
+    for (const el of qrElements) {
+        xml += `  <element id="${esc('qr_' + el.id)}" type="qr"`;
+        xml += ` x="${esc(el.x)}" y="${esc(el.y)}"`;
+        xml += ` text="${esc(el.originalText || el.text)}"`;
+        xml += ` qrType="${esc(el.type || 'text')}"`;
+        xml += ` size="${esc(el.size)}"`;
+        xml += ` hatchStep="${esc(el.hatchStep || 0.8)}"`;
+        xml += ` scale="${esc(el.scale)}"`;
+        xml += ` rotation="${esc(el.rotation)}"`;
+        xml += `/>\n`;
+    }
+
+    for (const el of svgElements) {
+        xml += `  <element id="${esc('svg_' + el.id)}" type="svg"`;
+        xml += ` x="${esc(el.x)}" y="${esc(el.y)}"`;
+        xml += ` width="${esc(el.width)}" height="${esc(el.height)}"`;
+        xml += ` scale="${esc(el.scale)}"`;
+        xml += ` rotation="${esc(el.rotation)}"`;
+        xml += ` name="${esc(el.name || '')}"`;
+        xml += ` visible="${el.visible === false ? 0 : 1}"`;
+        xml += `/>\n`;
+    }
+
+    xml += '</elements></metadata>';
+    return xml;
+}
+
+async function restoreFromEditorData(svgContent) {
+	let restoredAsSvgText = []
+	const missingFonts = [];
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(svgContent, 'image/svg+xml');
+    const meta = doc.querySelector('metadata#editor-data');
+    if (!meta) return null;
+
+    const elements = meta.querySelectorAll('element');
+    if (!elements.length) return null;
+
+    const textEls = [];
+    const qrEls = [];
+    const svgEls = [];
+
+    for (const node of elements) {
+        const type = node.getAttribute('type');
+        const attrs = {};
+        for (let i = 0; i < node.attributes.length; i++) {
+            attrs[node.attributes[i].name] = node.attributes[i].value;
+        }
+
+        if (type === 'text') {
+            const fontName = attrs.font || '';
+            const fontObj = fonts.find(f => f.name === fontName || f.path === fontName);
+			if (!fontObj) {
+				if (fontName && !missingFonts.includes(fontName)) missingFonts.push(fontName);
+				// Сохраняем id для последующей загрузки как SVG
+				if (!restoredAsSvgText) restoredAsSvgText = [];
+				restoredAsSvgText.push(attrs.id);   // 'text_<id>'
+				continue;
+			}
+
+            const el = new TextElement(
+                parseInt(attrs.id.replace('text_', '')) || Date.now(),
+                (() => { try { return decodeURIComponent(escape(atob(attrs.text || ''))); } catch (e) { return attrs.text || ''; } })(),
+                fontObj.instance,
+                parseFloat(attrs.fontSize) || 10,
+                parseFloat(attrs.x) || 0,
+                parseFloat(attrs.y) || 0,
+                parseFloat(attrs.maxWidth) || null,
+                parseFloat(attrs.sheetHeight) || 297,
+                parseInt(attrs.page) || 0,
+                parseFloat(attrs.lineSpacing) || null,
+                attrs.align || 'left',
+                attrs.lineSpacingAuto === '1'
+            );
+            el.rotation = parseFloat(attrs.rotation) || 0;
+			el.spaceWidthMultiplier = parseFloat(attrs.spaceWidth) || 1.0;
+            await el.generatePathsForPage();
+            textEls.push(el);
+        } else if (type === 'qr') {
+            const el = new QRElement(
+                parseInt(attrs.id.replace('qr_', '')) || Date.now(),
+                (() => { try { return decodeURIComponent(escape(atob(attrs.text || ''))); } catch (e) { return attrs.text || ''; } })(),
+                parseFloat(attrs.x) || 0,
+                parseFloat(attrs.y) || 0,
+                parseFloat(attrs.size) || 50,
+                attrs.qrType || 'text',
+                parseFloat(attrs.hatchStep) || 0.8
+            );
+            el.originalText = attrs.text || '';
+            el.scale = parseFloat(attrs.scale) || 1;
+            el.rotation = parseFloat(attrs.rotation) || 0;
+            qrEls.push(el);
+        } else if (type === 'svg') {
+            // SVG-элементы пока не восстанавливаем (нет данных о vectorPaths)
+        }
+    }
+
+	return {
+		textElements: textEls,
+		qrElements: qrEls,
+		svgElements: svgEls,
+		missingFonts: missingFonts,
+		restoredAsSvgText: restoredAsSvgText
+	};
+}
+
 async function exportToSvg() {
     const hasVector = window.vectorEditor && 
         document.getElementById('vectorCanvas')?.querySelectorAll('path, rect, circle, ellipse, line').length > 0;
@@ -22601,21 +23007,34 @@ async function exportToSvg() {
             }
         }
         
-        for (let element of textElements) {
-            const paths = element.getGcodePaths();
-            for (const path of paths) {
-                if (path.length < 2) continue;
-                allPlotterPaths.push({ type: 'text', path: path });
-            }
-        }
+		for (let element of textElements) {
+			const id = 'text_' + element.id;
+			svgContent += `  <g id="${id}" class="editor-text">\n`;
+			const paths = element.getGcodePaths();
+			for (const path of paths) {
+				if (path.length < 2) continue;
+				let pathData = `M ${path[0].x.toFixed(3)} ${(sheetHeight - path[0].y).toFixed(3)}`;
+				for (let i = 1; i < path.length; i++) {
+					pathData += ` L ${path[i].x.toFixed(3)} ${(sheetHeight - path[i].y).toFixed(3)}`;
+				}
+				svgContent += `    <path fill="none" stroke="black" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round" d="${pathData}"/>\n`;
+			}
+			svgContent += `  </g>\n`;
+		}
         
-        for (let element of qrElements) {
-            const paths = element.getGcodePaths();
-            for (const path of paths) {
-                if (path.length < 2) continue;
-                allPlotterPaths.push({ type: 'qr', path: path });
-            }
-        }
+		for (let element of qrElements) {
+			svgContent += `  <g id="qr_${element.id}" class="editor-qr">\n`;
+			const paths = element.getGcodePaths();
+			for (const path of paths) {
+				if (path.length < 2) continue;
+				let pathData = `M ${path[0].x.toFixed(3)} ${(sheetHeight - path[0].y).toFixed(3)}`;
+				for (let i = 1; i < path.length; i++) {
+					pathData += ` L ${path[i].x.toFixed(3)} ${(sheetHeight - path[i].y).toFixed(3)}`;
+				}
+				svgContent += `    <path fill="none" stroke="black" stroke-width="0.3" stroke-linecap="round" stroke-linejoin="round" d="${pathData}"/>\n`;
+			}
+			svgContent += `  </g>\n`;
+		}
         
         for (const item of allPlotterPaths) {
             const path = item.path;
@@ -22771,7 +23190,7 @@ const exportNode = (node, indent) => {
 	}
 
 }
-
+		svgContent += serializeEditorData();
         svgContent += '</svg>';
         
         const blob = new Blob([svgContent], { type: 'image/svg+xml' });
